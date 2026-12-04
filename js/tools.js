@@ -157,6 +157,7 @@ const KEYS = {
   ArrowLeft: [37], ArrowUp: [38], ArrowRight: [39], ArrowDown: [40],
   Home: [36], End: [35], PageUp: [33], PageDown: [34],
 };
+const EDIT_COMMANDS = { a: 'selectAll', c: 'copy', x: 'cut', v: 'paste', z: 'undo' };
 const MODS = { alt: 1, ctrl: 2, control: 2, meta: 4, cmd: 4, command: 4, shift: 8 };
 
 async function pressKey(tabId, combo) {
@@ -186,6 +187,10 @@ async function pressKey(tabId, combo) {
     throw new Error(`Unknown key ${key}`);
   }
   if (modifiers & ~8) delete ev.text; // shortcuts don't insert text
+  // Synthetic key events don't trigger the browser's editing shortcuts; name the command explicitly
+  // so Control+a / Meta+a etc. work the same on every OS.
+  const edit = (modifiers === 2 || modifiers === 4) && EDIT_COMMANDS[key.toLowerCase()];
+  if (edit) ev.commands = [edit];
   await cdp.send(tabId, 'Input.dispatchKeyEvent', { type: ev.text ? 'keyDown' : 'rawKeyDown', modifiers, ...ev });
   await cdp.send(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', modifiers, key: ev.key, code: ev.code, windowsVirtualKeyCode: ev.windowsVirtualKeyCode });
 }
