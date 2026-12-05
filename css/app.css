@@ -171,3 +171,10 @@ label.check input { margin: 3px 0 0; flex: none; width: auto; }
 #toast { position: fixed; left: 50%; bottom: 84px; transform: translate(-50%, 12px); background: var(--text); color: var(--bg); padding: 7px 12px; border-radius: 8px; opacity: 0; pointer-events: none; transition: .18s; z-index: 50; max-width: 90vw; font-size: 12px; }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 #toast.error { background: var(--bad); color: #fff; }
+
+/* memory */
+h3.group { margin: 16px 0 4px; font-size: 13px; text-transform: capitalize; }
+h3.group .muted { text-transform: none; font-weight: 400; }
+.clamp3 { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; margin-top: 4px; }
+#tabs { overflow-x: auto; }
+.drawer-panel .bar strong { flex: 1; padding-left: 6px; }

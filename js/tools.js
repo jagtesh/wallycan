@@ -2,7 +2,11 @@
 // risk: 'read' (observe), 'act' (drive pages), 'code' (arbitrary code / raw protocol).
 import * as cdp from './cdp.js';
 import { runInSandbox, activeTabId } from './sandbox-host.js';
-import { listSkills, getSkill, saveSkill, deleteSkill, bumpSkillRuns } from './state.js';
+import {
+  listSkills, getSkill, saveSkill, deleteSkill, bumpSkillRuns,
+  listMemories, getMemory, saveMemory, deleteMemory, MEMORY_TYPES,
+  searchConversations, conversationTranscript,
+} from './state.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const tabOf = async (args) => (args.tabId != null ? Number(args.tabId) : activeTabId());
@@ -411,6 +415,64 @@ export const TOOLS = [
     description: 'Delete a saved skill.',
     parameters: obj({ name: { type: 'string' } }, ['name']),
     async run({ name }) { await deleteSkill(name); return `Deleted skill ${name}.`; },
+  },
+  {
+    name: 'memory_list', risk: 'read', group: 'memory',
+    description: 'List everything in your long-term memory (name, type, description, last updated).',
+    parameters: obj({}),
+    async run() { return (await listMemories()).map(({ content, ...m }) => ({ ...m, chars: content.length })); },
+  },
+  {
+    name: 'memory_read', risk: 'read', group: 'memory',
+    description: 'Read one memory in full.',
+    parameters: obj({ name: { type: 'string' } }, ['name']),
+    async run({ name }) {
+      const m = await getMemory(name);
+      if (!m) throw new Error(`No memory named ${name}`);
+      return m;
+    },
+  },
+  {
+    name: 'memory_write', risk: 'act', group: 'memory',
+    description: 'Create or replace one memory: a durable fact that should change how you act in future conversations (who the user is, how they want things done, ongoing projects, where things live). One topic per memory. Writing to an existing name replaces it, so to amend one, read it first and write back the merged text. The user can see and edit everything here. Read the using-memory skill for what is and is not worth saving.',
+    parameters: obj({
+      name: { type: 'string', description: 'kebab-case topic, e.g. tab-grouping-preferences' },
+      type: { type: 'string', enum: MEMORY_TYPES, description: 'user: who they are, standing preferences. feedback: corrections and confirmed ways of working (include why). project: ongoing work or goals (use absolute dates). reference: where things live (URLs, accounts, sites).' },
+      description: { type: 'string', description: 'One line used to decide relevance later.' },
+      content: { type: 'string', description: 'The fact itself, in a few plain sentences or bullets.' },
+    }, ['name', 'type', 'description', 'content']),
+    async run(args) {
+      const existed = !!await getMemory(args.name);
+      const m = await saveMemory(args);
+      return `${existed ? 'Updated' : 'Saved'} memory "${m.name}".`;
+    },
+  },
+  {
+    name: 'memory_delete', risk: 'act', group: 'memory',
+    description: 'Delete a memory that is wrong, outdated, or that the user asked you to forget.',
+    parameters: obj({ name: { type: 'string' } }, ['name']),
+    async run({ name }) {
+      if (!await getMemory(name)) throw new Error(`No memory named ${name}`);
+      await deleteMemory(name);
+      return `Deleted memory ${name}.`;
+    },
+  },
+  {
+    name: 'conversations_search', risk: 'read',
+    description: 'List or search your past conversations with this user, newest first. With no arguments it lists the most recent. `query` matches words in the title and in what was said; `after`/`before` filter by date. Returns ids, titles, dates and matching snippets; use conversation_read for the full text.',
+    parameters: obj({
+      query: { type: 'string', description: 'Words that must all appear (case-insensitive).' },
+      after: { type: 'string', description: 'Only conversations active on or after this date (YYYY-MM-DD).' },
+      before: { type: 'string', description: 'Only conversations active on or before this date (YYYY-MM-DD).' },
+      limit: { type: 'integer', description: 'Default 10.' },
+    }),
+    async run(args, ctx) { return searchConversations({ ...args, limit: args.limit || 10, excludeId: ctx.convId }); },
+  },
+  {
+    name: 'conversation_read', risk: 'read',
+    description: 'Read a past conversation by id (from conversations_search): what the user and you said, and which tools ran.',
+    parameters: obj({ id: { type: 'string' }, maxChars: { type: 'integer', description: 'Default 12000.' } }, ['id']),
+    async run({ id, maxChars }) { return conversationTranscript(id, maxChars || 12000); },
   },
 ];
 

@@ -1,6 +1,7 @@
 // App state + persistence (settings, conversations, skills) on top of OPFS.
 import * as fs from './store.js';
 import { createZip, readZip } from './zip.js';
+import { BUILTIN_SKILLS } from './builtin-skills.js';
 
 export const OPENROUTER_URL = 'https://openrouter.ai/api/v1';
 
@@ -21,6 +22,8 @@ const DEFAULTS = {
   maxToolChars: 20000,
   maxContextChars: 300000,
   customInstructions: '',
+  memory: true,           // give the agent its long-term memory
+  seededSkills: [],       // built-in skills already installed once (so deleting them sticks)
 };
 
 export const RECENTS_MAX = 5;
@@ -134,6 +137,148 @@ export async function bumpSkillRuns(name) {
 
 export const deleteSkill = (name) => fs.remove(skillPath(skillSlug(name)));
 
+/** Install the skills that ship with the extension, once each. They are ordinary, editable skills. */
+export async function seedBuiltinSkills() {
+  const s = S.settings;
+  let changed = false;
+  for (const b of BUILTIN_SKILLS) {
+    if (s.seededSkills.includes(b.name)) continue;
+    if (!await getSkill(b.name)) await saveSkill(b);
+    s.seededSkills.push(b.name);
+    changed = true;
+  }
+  if (changed) saveSettings();
+}
+
+// ---------- memory ----------
+// One markdown file per memory (memory/<name>.md) with a small frontmatter block, so the
+// exported data is readable and hand-editable.
+export const MEMORY_TYPES = ['user', 'feedback', 'project', 'reference'];
+const MEMORY_INLINE_CHARS = 6000; // below this, whole memories go into the prompt; above, only the index
+const memPath = (slug) => `memory/${slug}.md`;
+
+export function parseMemory(text) {
+  const m = { name: '', description: '', type: 'user', updated: '', content: text };
+  const fm = text.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+  if (!fm) return m;
+  for (const line of fm[1].split('\n')) {
+    const i = line.indexOf(':');
+    if (i > 0) { const k = line.slice(0, i).trim(); if (k in m && k !== 'content') m[k] = line.slice(i + 1).trim(); }
+  }
+  m.content = fm[2].trim();
+  return m;
+}
+
+export const formatMemory = (m) =>
+  `---\nname: ${m.name}\ndescription: ${String(m.description || '').replace(/\s+/g, ' ').trim()}\ntype: ${m.type}\nupdated: ${m.updated}\n---\n\n${String(m.content || '').trim()}\n`;
+
+export async function listMemories() {
+  const out = [];
+  for (const e of await fs.list('memory')) {
+    if (!e.name.endsWith('.md')) continue;
+    const t = await fs.readText(`memory/${e.name}`);
+    if (t == null) continue;
+    const m = parseMemory(t);
+    m.name ||= e.name.slice(0, -3);
+    out.push(m);
+  }
+  return out.sort((a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name));
+}
+
+export async function getMemory(name) {
+  const t = await fs.readText(memPath(skillSlug(name)));
+  return t == null ? null : parseMemory(t);
+}
+
+export async function saveMemory({ name, description = '', type = 'user', content = '' }) {
+  const slug = skillSlug(name);
+  if (!slug) throw new Error('Memory needs a name');
+  if (!MEMORY_TYPES.includes(type)) throw new Error(`type must be one of ${MEMORY_TYPES.join(', ')}`);
+  if (!String(content).trim()) throw new Error('Memory needs content');
+  const m = { name: slug, description, type, updated: new Date().toISOString().slice(0, 10), content };
+  await fs.writeText(memPath(slug), formatMemory(m));
+  return m;
+}
+
+export const deleteMemory = (name) => fs.remove(memPath(skillSlug(name)));
+
+/** What the agent is shown about its memory at the start of a run. */
+export async function memoryForPrompt() {
+  const mems = await listMemories();
+  if (!mems.length) return '(memory is empty)';
+  const total = mems.reduce((n, m) => n + m.content.length, 0);
+  if (total <= MEMORY_INLINE_CHARS) {
+    return mems.map((m) => `## ${m.name} [${m.type}, updated ${m.updated}]\n${m.content}`).join('\n\n');
+  }
+  return `Index only (memory is large). Use memory_read for the full text of any entry that looks relevant.\n${
+    mems.map((m) => `- ${m.name} [${m.type}, updated ${m.updated}]: ${m.description}`).join('\n')}`;
+}
+
+// ---------- searching past conversations ----------
+function parseDay(v, endOfDay) {
+  if (!v) return null;
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(v);
+  const d = new Date(dateOnly ? `${v}T00:00:00` : v);
+  if (isNaN(d)) throw new Error(`Cannot parse date "${v}" (use YYYY-MM-DD)`);
+  return d.getTime() + (dateOnly && endOfDay ? 24 * 3600 * 1000 - 1 : 0);
+}
+
+const spoken = (c) => c.messages.filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content);
+
+/**
+ * List or search saved conversations, newest first. query: all words must appear (title or
+ * what the user/assistant said). after/before: YYYY-MM-DD or ISO, matched on last activity.
+ */
+export async function searchConversations({ query = '', after, before, limit = 10, excludeId } = {}) {
+  const lo = parseDay(after, false);
+  const hi = parseDay(before, true);
+  const toks = String(query).toLowerCase().split(/\s+/).filter(Boolean);
+  const day = (t) => new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  const out = [];
+  let matched = 0;
+  for (const e of S.index) {
+    if (e.id === excludeId) continue;
+    if ((lo != null && e.updatedAt < lo) || (hi != null && e.updatedAt > hi)) continue;
+    const row = { id: e.id, title: e.title, started: day(e.createdAt), lastActive: day(e.updatedAt), messages: e.steps };
+    if (toks.length) {
+      const c = await loadConv(e.id);
+      if (!c) continue;
+      const msgs = spoken(c);
+      const hay = `${c.title}\n${msgs.map((m) => m.content).join('\n')}`.toLowerCase();
+      if (!toks.every((t) => hay.includes(t))) continue;
+      row.snippets = [];
+      for (const m of msgs) {
+        const low = m.content.toLowerCase();
+        const i = Math.min(...toks.map((t) => low.indexOf(t)).filter((x) => x >= 0));
+        if (!isFinite(i)) continue;
+        const a = Math.max(0, i - 80);
+        row.snippets.push(`${m.role}: ${a ? '…' : ''}${m.content.slice(a, i + 160).replace(/\s+/g, ' ')}${i + 160 < m.content.length ? '…' : ''}`);
+        if (row.snippets.length >= 3) break;
+      }
+    }
+    matched++;
+    if (out.length < limit) out.push(row);
+  }
+  return { total: matched, shown: out.length, conversations: out };
+}
+
+/** A past conversation as plain text (what was said plus which tools ran). */
+export async function conversationTranscript(id, maxChars = 12000) {
+  const c = await loadConv(id);
+  if (!c) throw new Error(`No conversation with id ${id}`);
+  const lines = [`# ${c.title}`, `started ${new Date(c.createdAt).toString()}`, ''];
+  for (const m of c.messages) {
+    if (m.role === 'user' && typeof m.content === 'string') lines.push(`USER: ${m.content}`, '');
+    else if (m.role === 'assistant') {
+      if (m.content) lines.push(`ASSISTANT: ${m.content}`);
+      if (m.tool_calls?.length) lines.push(`  [tools used: ${m.tool_calls.map((t) => t.function.name).join(', ')}]`);
+      lines.push('');
+    }
+  }
+  const text = lines.join('\n');
+  return text.length > maxChars ? `${text.slice(0, maxChars)}\n[…truncated; ${text.length - maxChars} more characters]` : text;
+}
+
 // ---------- export / import ----------
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -158,11 +303,11 @@ export async function exportAll({ includeSecrets = false } = {}) {
   return createZip(files);
 }
 
-const IMPORTABLE = /^(settings\.json|conversations\/[\w.-]+\.json|skills\/[\w.-]+\.json)$/;
+const IMPORTABLE = /^(settings\.json|conversations\/[\w.-]+\.json|skills\/[\w.-]+\.json|memory\/[\w.-]+\.md)$/;
 
 /** Merge a previously exported zip into OPFS. Returns counts. */
 export async function importAll(u8) {
-  const counts = { conversations: 0, skills: 0, settings: 0, skipped: 0 };
+  const counts = { conversations: 0, skills: 0, memories: 0, settings: 0, skipped: 0 };
   for (const f of await readZip(u8)) {
     if (!IMPORTABLE.test(f.path)) { counts.skipped++; continue; }
     if (f.path === 'settings.json') {
@@ -182,7 +327,7 @@ export async function importAll(u8) {
       counts.settings++;
     } else {
       await fs.writeBytes(f.path, f.data);
-      counts[f.path.startsWith('skills/') ? 'skills' : 'conversations']++;
+      counts[f.path.startsWith('skills/') ? 'skills' : f.path.startsWith('memory/') ? 'memories' : 'conversations']++;
     }
   }
   await fs.remove(INDEX); // rebuilt on next load

@@ -1,5 +1,5 @@
 // The agent loop: model turn → tool calls → results → repeat, recording a trajectory.
-import { S, providerById, saveConv, listSkills } from './state.js';
+import { S, providerById, saveConv, listSkills, memoryForPrompt } from './state.js';
 import { chat } from './providers.js';
 import { TOOLS, toolMode, toSpec } from './tools.js';
 import { loadMcpTools } from './mcp.js';
@@ -30,9 +30,21 @@ async function systemPrompt() {
 
 # Skills
 Skills are procedures you saved earlier, stored locally. Before starting a task, check the list below; if one fits, skill_read it (or skill_run it when it has code).
-When you finish a task that took real figuring out and is likely to come up again (organizing tabs a certain way, a site-specific workflow, a recurring extraction), save it with skill_save: short instructions plus, where it makes sense, tested parameterized code. If a skill is wrong or outdated, fix it and save it again. Don't save one-off trivia.
+When you finish a task that took real figuring out and is likely to come up again (organizing tabs a certain way, a site-specific workflow, a recurring extraction), save it with skill_save: short instructions plus, where it makes sense, tested parameterized code. If a skill is wrong or outdated, fix it and save it again. Don't save one-off trivia. Read the creating-skills skill before you write or rewrite one.
 ${skills.length ? skills.map((k) => `- ${k.name}${k.code ? ' (runnable)' : ''}: ${k.description}`).join('\n') : '(no skills saved yet)'}
 
+${s.memory ? `
+# Memory
+You have a long-term memory that persists across conversations; its current contents are below. The user can read and edit it in the Memory tab.
+- Use what is there without being asked, and without announcing it. If something there conflicts with what the user says now, the user wins: follow them and fix the memory.
+- Save with memory_write when you learn something durable that would change how you act in a future conversation: who the user is, a standing preference, a correction ("don't do X", "always do Y") with its reason, an ongoing project, where something lives. Save when the user says "remember…"; delete when they say "forget…".
+- Don't save one-off task details, things any page or tool can tell you again, or secrets (passwords, card numbers, keys). Don't store sensitive personal details (health, finances, and the like) unless the user asks you to.
+- One topic per entry; update an existing entry rather than adding a near-duplicate. Tell the user in a few words when you save or change something.
+- For what was said in earlier chats, search them with conversations_search / conversation_read rather than guessing.
+The using-memory skill has the full guide.
+
+${await memoryForPrompt()}
+` : ''}
 # Context
 Now: ${new Date().toString()}
 Active tab: ${tabLine}${s.customInstructions?.trim() ? `\n\n# User instructions\n${s.customInstructions.trim()}` : ''}`;
@@ -121,7 +133,7 @@ export class AgentRun {
 
     const mcp = await loadMcpTools(s.mcpServers, signal);
     for (const e of mcp.errors) { this.ui.onNotice(`MCP server unavailable — ${e}`); this.log('error', { error: `MCP: ${e}` }); }
-    const tools = [...TOOLS, ...mcp.tools].filter((t) => toolMode(s, t) !== 'off');
+    const tools = [...TOOLS, ...mcp.tools].filter((t) => toolMode(s, t) !== 'off' && (s.memory || t.group !== 'memory'));
     const byName = new Map(tools.map((t) => [t.name, t]));
     const specs = tools.map(toSpec);
     const system = { role: 'system', content: await systemPrompt() };
@@ -237,6 +249,7 @@ export class AgentRun {
     try {
       const ctx = {
         signal: this.ac.signal,
+        convId: this.conv.id,
         attachImage: (url) => { if (!s.vision) return false; images.push(url); return true; },
       };
       const value = await tool.run(args, ctx);

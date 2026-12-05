@@ -19,6 +19,8 @@ Use a model that supports tool calling.
 | **Trajectory** | Every model turn, tool call, approval and error of a conversation, with timings and token counts. Downloadable as JSON. |
 | **Conversations** | Saved automatically; search, reopen, delete from the ☰ drawer. |
 | **Skills** | Procedures the agent saves after working out a repeatable task (instructions + optional runnable code). Listed to the agent at the start of each run; editable, importable, exportable. |
+| **Memory** | Durable facts the agent chooses to remember (who you are, preferences, corrections, projects, where things live). Shown to it at the start of every chat; you can read, edit, add and delete entries. Can be switched off in Settings → Agent. |
+| **Past conversations** | The agent can list and search earlier chats by text or date (`conversations_search`, `conversation_read`). |
 | **Settings** | Providers, per-tool permissions (Allow / Ask first / Off), MCP servers, WebMCP, data export/import. |
 
 ### How it controls the browser
@@ -28,6 +30,12 @@ Use a model that supports tool calling.
 - `page_snapshot` / `read_page` give the model a compact text view of a page with `[ref]` handles.
 - **WebMCP**: tools that pages register through `navigator.modelContext` are recorded by a small page script and exposed via `webmcp_list_tools` / `webmcp_call_tool`.
 - **MCP**: remote servers over Streamable HTTP (header auth; no OAuth).
+
+### Memory and built-in skills
+
+Memory follows the two-layer pattern used by current assistants: a small set of deliberately saved notes that is always in context, plus on-demand search over full conversation history. Notes are typed (`user`, `feedback`, `project`, `reference`), one topic per file. While memory is small (under ~6,000 characters) the whole text goes into the prompt; beyond that only a name/description index does, and the agent opens entries with `memory_read`.
+
+Two skills are installed on first run and are ordinary, editable skills: `using-memory` (what to save, what not to, how to keep it correct, how to recall past chats) and `creating-skills` (when a procedure deserves a skill, how to structure, parameterize and test it). Delete them and they stay deleted.
 
 ### Permissions and safety
 
@@ -42,6 +50,7 @@ settings.json
 conversations/<id>.json     messages + trajectory + usage
 index/conversations.json    list for the drawer (rebuilt if missing)
 skills/<name>.json
+memory/<name>.md             one markdown file per memory, with frontmatter
 cache/models-<provider>.json
 ```
 

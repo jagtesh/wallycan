@@ -126,7 +126,7 @@ export function renderSettings(view, { onChange }) {
     if (!f) return;
     try {
       const c = await importAll(new Uint8Array(await f.arrayBuffer()));
-      toast(`Imported ${c.conversations} conversations, ${c.skills} skills${c.settings ? ', settings' : ''}`);
+      toast(`Imported ${c.conversations} conversations, ${c.skills} skills, ${c.memories} memories${c.settings ? ', settings' : ''}`);
       await syncWebMcpShim().catch(() => {});
       onChange(); again();
     } catch (e) { toast(`Import failed: ${e.message}`, 'error'); }
@@ -143,6 +143,7 @@ export function renderSettings(view, { onChange }) {
       h('div', { class: 'grid2' },
         h('label', null, 'Max steps per run', bind(s, 'maxSteps', h('input', { type: 'number', min: 1, max: 500 }), { number: true })),
         h('label', null, 'Max tool output (chars)', bind(s, 'maxToolChars', h('input', { type: 'number', min: 1000, step: 1000 }), { number: true }))),
+      h('label', { class: 'check' }, bind(s, 'memory', h('input', { type: 'checkbox' })), 'Long-term memory: the agent remembers durable facts across chats (view and edit them in the Memory tab)'),
       h('label', { class: 'check' }, bind(s, 'vision', h('input', { type: 'checkbox' })), 'Send screenshots to the model (needs a vision model)'),
       h('label', { class: 'check' }, bind(s, 'detachAfterRun', h('input', { type: 'checkbox' })), 'Detach the debugger when a run ends (hides Chrome’s “debugging this browser” bar)')),
 
@@ -167,14 +168,14 @@ export function renderSettings(view, { onChange }) {
       h('button', { onclick: () => { s.mcpServers.push({ id: uid(), name: 'server', url: '', headers: '', enabled: true }); saveSettings(); again(); } }, '+ Add MCP server')),
 
     section('Your data',
-      h('p', { class: 'small muted' }, 'Conversations, trajectories, skills and settings live in this browser’s private file system (OPFS). Nothing is sent anywhere except to the model provider you choose. ', usage),
+      h('p', { class: 'small muted' }, 'Conversations, trajectories, skills, memory and settings live in this browser’s private file system (OPFS). Nothing is sent anywhere except to the model provider you choose. ', usage),
       h('label', { class: 'check' }, includeSecrets, 'Include API keys and MCP headers in the export'),
       h('div', { class: 'row' },
         h('button', { class: 'primary', onclick: doExport }, 'Download everything (.zip)'),
         h('button', { onclick: doImport }, 'Import .zip')),
       h('div', { class: 'row' },
         h('button', { class: 'danger', onclick: async () => {
-          if (!confirm('Delete every conversation? Skills and settings are kept.')) return;
+          if (!confirm('Delete every conversation? Skills, memory and settings are kept.')) return;
           await deleteAllConvs();
           toast('Conversations deleted');
           again();

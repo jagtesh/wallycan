@@ -1,10 +1,11 @@
 // Side panel shell: chat, conversation drawer, trajectory view, view switching.
 import { h, md, toast, download, fmtTime, fmtMs, fmtNum } from './dom.js';
-import { S, loadSettings, loadIndex, newConv, loadConv, deleteConv, providerById } from './state.js';
+import { S, loadSettings, loadIndex, newConv, loadConv, deleteConv, providerById, seedBuiltinSkills } from './state.js';
 import { AgentRun } from './agent.js';
 import { openModelPicker } from './modelpicker.js';
 import { renderSettings, syncWebMcpShim } from './settings.js';
 import { renderSkills } from './skills.js';
+import { renderMemory } from './memory.js';
 
 const $ = (id) => document.getElementById(id);
 const view = $('view');
@@ -19,7 +20,7 @@ const SUGGESTIONS = [
   'Group my open tabs by topic and name the groups',
   'Summarize the page I am looking at',
   'Find and close duplicate tabs (tell me which first)',
-  'What skills have you saved so far?',
+  'What do you remember about me?',
 ];
 
 function welcome() {
@@ -188,6 +189,7 @@ function show(name) {
   if (name === 'chat') renderChat();
   else if (name === 'trajectory') renderTrajectory();
   else if (name === 'skills') renderSkills(view);
+  else if (name === 'memory') renderMemory(view);
   else renderSettings(view, { onChange: paintModel });
 }
 
@@ -270,7 +272,7 @@ function paintDrawer() {
       if (c.id === S.conv.id) openConv(newConv());
       paintDrawer();
     } }, '🗑'))),
-    !items.length && h('p', { class: 'muted pad' }, q ? 'No matches.' : 'No conversations yet.'));
+    ...(items.length ? [] : [h('p', { class: 'muted pad' }, q ? 'No matches.' : 'No conversations yet.')]));
 }
 
 // ---------- boot ----------
@@ -278,6 +280,7 @@ async function boot() {
   await loadSettings();
   await loadIndex();
   S.conv = newConv();
+  await seedBuiltinSkills();
   syncWebMcpShim().catch(() => {});
 
   $('tabs').addEventListener('click', (e) => { if (e.target.dataset.view) show(e.target.dataset.view); });

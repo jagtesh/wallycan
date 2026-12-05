@@ -211,9 +211,35 @@ try {
   assert.ok(data.redacted.paths.includes('skills/count-tabs.json') && data.redacted.paths.includes('settings.json'));
   assert.equal(data.redacted.leak, false);
   assert.equal(data.full.leak, true);
-  assert.deepEqual(data.skills, ['count-tabs']);
+  assert.deepEqual(data.skills, ['count-tabs', 'creating-skills', 'using-memory'], 'built-in skills seeded');
   assert.equal(data.key, 'sk-secret', 'import keeps existing key when export was redacted');
   console.log('✓ skills, export (redacted + full), import');
+
+  // --- memory ---
+  assert.match((await tool('memory_write', { name: 'Tab Prefs', type: 'feedback', description: 'How to tidy tabs', content: 'Never close pinned tabs.\n**Why:** they hold work sessions.' })).r, /Saved memory "tab-prefs"/);
+  assert.match((await tool('memory_write', { name: 'tab-prefs', type: 'feedback', description: 'How to tidy tabs', content: 'Never close pinned tabs. Group by project.' })).r, /Updated/);
+  assert.match(await tool('memory_write', { name: 'x', type: 'nope', description: 'd', content: 'c' }).catch((e) => e.message), /type must be one of/);
+  const memList = (await tool('memory_list', {})).r;
+  assert.equal(memList.length, 1);
+  assert.equal(memList[0].type, 'feedback');
+  assert.equal((await tool('memory_read', { name: 'tab-prefs' })).r.content, 'Never close pinned tabs. Group by project.');
+  const memData = await panel.evaluate(`(async () => {
+    const st = await import('/js/state.js');
+    const { readZip } = await import('/js/zip.js');
+    const files = await readZip(await st.exportAll({}));
+    const raw = new TextDecoder().decode(files.find((f) => f.path === 'memory/tab-prefs.md').data);
+    const zip = await st.exportAll({});
+    await st.deleteMemory('tab-prefs');
+    const gone = (await st.listMemories()).length;
+    const counts = await st.importAll(zip);
+    return { raw, gone, memories: counts.memories, back: (await st.listMemories()).map((m) => m.name), prompt: await st.memoryForPrompt() };
+  })()`);
+  assert.match(memData.raw, /^---\nname: tab-prefs\ndescription: How to tidy tabs\ntype: feedback\nupdated: \d{4}-\d\d-\d\d\n---\n\nNever close/);
+  assert.equal(memData.gone, 0);
+  assert.equal(memData.memories, 1);
+  assert.deepEqual(memData.back, ['tab-prefs']);
+  assert.match(memData.prompt, /## tab-prefs \[feedback, updated .*\]\nNever close pinned tabs/);
+  console.log('✓ memory: write, update, read, markdown on disk, export/import');
 
   // --- model picker with 3000 models ---
   await panel.evaluate(`document.getElementById('btn-model').click()`);
@@ -267,16 +293,36 @@ try {
   assert.deepEqual(run.usage, { prompt: 200, completion: 40 });
   assert.equal(run.savedMsgs, 5);
   assert.deepEqual(run.index, ['How many tabs?']);
+  // --- searching past conversations (from a new chat, so the one above is "past") ---
+  await panel.evaluate(`document.getElementById('btn-new').click()`);
+  const today = new Date(); const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const listAll = (await tool('conversations_search', {})).r;
+  assert.equal(listAll.total, 1);
+  assert.equal(listAll.conversations[0].title, 'How many tabs?');
+  const hit = (await tool('conversations_search', { query: 'DONE all' })).r;
+  assert.equal(hit.total, 1);
+  assert.match(hit.conversations[0].snippets.join('|'), /assistant: All done: \*\*ok\*\*/);
+  assert.equal((await tool('conversations_search', { query: 'zebra' })).r.total, 0);
+  assert.equal((await tool('conversations_search', { after: ymd(today), before: ymd(today) })).r.total, 1);
+  assert.equal((await tool('conversations_search', { before: ymd(new Date(today - 864e5)) })).r.total, 0);
+  assert.equal((await tool('conversations_search', { after: ymd(new Date(+today + 864e5)) })).r.total, 0);
+  const transcript = (await tool('conversation_read', { id: hit.conversations[0].id })).r;
+  assert.match(transcript, /USER: How many tabs\?[\s\S]*tools used: tabs_list, browser_js[\s\S]*ASSISTANT: All done/);
+  console.log('✓ conversation list, text search, date filter, read');
+
   const second = seen.bodies[1];
   assert.equal(second.messages[0].role, 'system');
   assert.ok(second.messages[0].content.includes('count-tabs (runnable): Counts tabs'), 'skills listed in system prompt');
   assert.ok(second.tools.some((t) => t.function.name === 'browser_js'));
+  assert.ok(second.messages[0].content.includes('## tab-prefs [feedback'), 'memory shown in system prompt');
+  assert.ok(second.messages[0].content.includes('- using-memory:') && second.messages[0].content.includes('- creating-skills:'), 'built-in skills listed');
+  for (const n of ['memory_write', 'memory_read', 'memory_list', 'memory_delete', 'conversations_search', 'conversation_read', 'skill_save']) assert.ok(second.tools.some((t) => t.function.name === n), `${n} offered`);
   assert.ok(second.messages.every((m) => Object.keys(m).every((k) => !k.startsWith('_'))), 'no private fields sent');
   assert.deepEqual(seen.origins, [null, null], 'Origin header stripped for localhost');
   console.log('✓ agent run: streaming, tool calls, approval, trajectory, persistence');
 
   // --- other views render ---
-  for (const v of ['trajectory', 'skills', 'settings', 'chat']) {
+  for (const v of ['trajectory', 'skills', 'memory', 'settings', 'chat']) {
     await panel.evaluate(`document.querySelector('#tabs [data-view=${v}]').click()`);
     await sleep(250);
     assert.ok(await panel.evaluate(`document.getElementById('view').children.length > 0`), `${v} view renders`);
@@ -284,22 +330,24 @@ try {
   assert.ok(await panel.evaluate(`(document.querySelector('#tabs [data-view=settings]').click(), document.querySelectorAll('.toolrow').length > 15)`));
   await panel.evaluate(`document.getElementById('btn-history').click()`);
   assert.equal(await panel.evaluate(`document.querySelectorAll('#drawer-list .conv').length`), 1);
+  assert.equal(await panel.evaluate(`document.getElementById('drawer-list').textContent.includes('false')`), false, 'no stray text in the drawer');
+  await panel.evaluate(`(() => { const i = document.getElementById('drawer-search'); i.value = 'zzz'; i.dispatchEvent(new Event('input')); })()`);
+  assert.equal(await panel.evaluate(`document.getElementById('drawer-list').textContent`), 'No matches.');
   console.log('✓ trajectory, skills, settings, history views');
 
   if (process.env.SHOTS) { // optional screenshots at side-panel width
     const { writeFileSync } = await import('node:fs');
     await panel.evaluate(`document.getElementById('drawer').hidden = true`);
     await panel.send('Emulation.setDeviceMetricsOverride', { width: 400, height: 760, deviceScaleFactor: 2, mobile: false });
-    for (const v of ['chat', 'trajectory', 'skills', 'settings']) {
+    for (const v of ['skills', 'memory', 'settings']) {
       await panel.evaluate(`document.querySelector('#tabs [data-view=${v}]').click()`);
-      if (v === 'chat') await panel.evaluate(`document.querySelector('.tool summary').click()`);
       await sleep(300);
       const shot = await panel.send('Page.captureScreenshot', { format: 'png' });
       writeFileSync(path.join(process.env.SHOTS, `${v}.png`), Buffer.from(shot.data, 'base64'));
     }
-    await panel.evaluate(`(document.querySelector('#tabs [data-view=chat]').click(), document.getElementById('btn-model').click())`);
+    await panel.evaluate(`(document.querySelector('#tabs [data-view=chat]').click(), document.getElementById('btn-history').click())`);
     await sleep(400);
-    writeFileSync(path.join(process.env.SHOTS, 'picker.png'), Buffer.from((await panel.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+    writeFileSync(path.join(process.env.SHOTS, 'drawer.png'), Buffer.from((await panel.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   }
 
   assert.deepEqual(panel.errors, [], 'no console errors or uncaught exceptions in the panel');
