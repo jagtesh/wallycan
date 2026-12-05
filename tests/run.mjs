@@ -1,7 +1,8 @@
 // node tests/run.mjs — unit tests for the pure modules (no browser needed).
 import assert from 'node:assert/strict';
-import { createZip, readZip } from '../js/zip.js';
-import { indexModels, searchModels } from '../js/search.js';
+import { createZip, readZip } from '../host/zip.js';
+import { indexModels, searchModels } from '../app/js/search.js';
+import { lineDiff } from '../host/vcs.js';
 
 const enc = new TextEncoder(), dec = new TextDecoder();
 
@@ -44,12 +45,23 @@ const enc = new TextEncoder(), dec = new TextDecoder();
   assert.ok(per < 30);
 }
 
-// markdown + prepareMessages need browser globals stubbed
+// line diff
+{
+  const a = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
+  const b = [...a]; b[4] = 'CHANGED'; b.splice(20, 0, 'added');
+  const d = lineDiff(a.join('\n'), b.join('\n'));
+  assert.ok(d.includes('@@ -2,7 +2,7 @@'), d);
+  assert.ok(d.includes('-line 5\n+CHANGED'));
+  assert.ok(d.includes('@@ -18,6 +18,7 @@') && d.includes('+added'));
+  assert.equal(d.split('\n').filter((l) => l.startsWith('+') || l.startsWith('-')).length, 3);
+  assert.equal(lineDiff('same\ntext', 'same\ntext'), '');
+  assert.equal(lineDiff('', 'a\nb'), '@@ -1,1 +1,2 @@\n-\n+a\n+b');
+}
+
+// markdown + prepareMessages need the app's globals stubbed
 globalThis.document = { createElement: () => ({}) };
-globalThis.chrome = { debugger: { onDetach: { addListener() {} } }, runtime: { getURL: (x) => x } };
-globalThis.addEventListener = () => {};
-globalThis.location = { origin: 'chrome-extension://x' };
-const { md } = await import('../js/dom.js');
+globalThis.HOST = { rpc: async () => null, info: { version: 'test' } };
+const { md } = await import('../app/js/dom.js');
 {
   const html = md('# Hi\n<script>alert(1)</script> **b** `c<d`\n\n- one\n- two\n\n```js\nlet a = "<x>";\n```\n[l](https://e.com/?a=1&b=2) [bad](javascript:alert(1))');
   assert.ok(!html.includes('<script>'));
@@ -59,7 +71,7 @@ const { md } = await import('../js/dom.js');
   assert.ok(html.includes('href="https://e.com/?a=1&amp;b=2"'));
   assert.ok(!html.includes('href="javascript'));
 }
-const { prepareMessages } = await import('../js/agent.js');
+const { prepareMessages } = await import('../app/js/agent.js');
 {
   const img = (n) => ({ role: 'user', _synthetic: true, content: [{ type: 'text', text: 't' }, { type: 'image_url', image_url: { url: `data:${n}` } }] });
   const msgs = [
@@ -79,5 +91,15 @@ const { prepareMessages } = await import('../js/agent.js');
   assert.ok(out[2].content.length < 600, 'old tool output trimmed');
   assert.equal(typeof out[3].content, 'string', 'oldest image dropped');
   assert.ok(Array.isArray(out[4].content) && Array.isArray(out[5].content));
+
+  // a tool call left without a result (interrupted run) gets one synthesized
+  const cut = prepareMessages([
+    { role: 'user', content: 'x' },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'a', function: { name: 'p', arguments: '{}' } }, { id: 'b', function: { name: 'q', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'a', content: 'ok' },
+    { role: 'user', content: 'next' },
+  ]);
+  assert.deepEqual(cut.map((m) => m.role), ['user', 'assistant', 'tool', 'tool', 'user']);
+  assert.equal(cut[3].tool_call_id, 'b');
 }
 console.log('all tests passed');

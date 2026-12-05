@@ -1,0 +1,57 @@
+// Everything the sandboxed app can ask the host to do. This is the app's whole world:
+// storage (OPFS), chrome.* APIs, DevTools Protocol, network, code runner, versions.
+import * as fs from './store.js';
+import * as cdp from './cdp.js';
+import * as vcs from './vcs.js';
+import { runInSandbox, activeTabId, callChrome } from './coderunner.js';
+import { exportZip, importZip, downloadBytes, exportName } from './data.js';
+
+const FS_OPS = new Set(['readBytes', 'writeBytes', 'readText', 'writeText', 'readJSON', 'writeJSON', 'remove', 'list', 'walk', 'exists']);
+const VCS_OPS = new Set(['status', 'diff', 'log', 'restore', 'readFileAt', 'refs']);
+const aborts = new Map();
+
+/** sup: { reload(slot, opts), enterRecovery(reason) } supplied by the supervisor. */
+export function makeHandlers(sup) {
+  return {
+    fs: ({ op, args }) => {
+      if (!FS_OPS.has(op)) throw new Error(`Unknown fs op ${op}`);
+      return fs[op](...(args || []));
+    },
+    chrome: ({ path, args }) => callChrome(path, args || []),
+    cdp: async ({ op, tabId, method, params, expression }) => {
+      if (op === 'detachAll') return cdp.detachAll();
+      const id = tabId ?? await activeTabId();
+      return op === 'evaluate' ? cdp.evaluate(id, expression) : cdp.send(id, method, params || {});
+    },
+    activeTab: () => activeTabId(),
+    run: async ({ code, args, timeoutMs, abortId }) => {
+      const ac = new AbortController();
+      if (abortId) aborts.set(abortId, ac);
+      try { return await runInSandbox(code, args, { timeoutMs, signal: ac.signal }); } finally { aborts.delete(abortId); }
+    },
+    fetch: async ({ url, opts = {}, abortId }) => {
+      const ac = new AbortController();
+      if (abortId) aborts.set(abortId, ac);
+      try {
+        const res = await fetch(url, { ...opts, signal: ac.signal });
+        const value = { status: res.status, statusText: res.statusText, url: res.url, headers: [...res.headers], body: res.body };
+        return { __transfer: res.body ? [res.body] : [], value };
+      } catch (e) {
+        aborts.delete(abortId);
+        throw e;
+      }
+    },
+    abort: ({ abortId }) => { aborts.get(abortId)?.abort(); aborts.delete(abortId); },
+    download: ({ name, data, type }) => downloadBytes(name, data, type),
+    estimate: async () => { const e = await navigator.storage.estimate(); return { usage: e.usage, quota: e.quota }; },
+    export: async (opts) => { downloadBytes(exportName(), await exportZip(opts), 'application/zip'); return true; },
+    import: ({ bytes }) => importZip(bytes, { includeCode: false }),
+    vcs: ({ op, args }) => {
+      if (!VCS_OPS.has(op)) throw new Error(`Unknown vcs op ${op}`);
+      return vcs[op](...(args || []));
+    },
+    openTab: ({ hash }) => chrome.tabs.create({ url: chrome.runtime.getURL('panel.html') + (hash || '') }),
+    reload: ({ message }, slot) => sup.reload(slot, { message }),
+    recovery: () => sup.enterRecovery('Opened from the app.'),
+  };
+}

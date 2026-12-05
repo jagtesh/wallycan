@@ -1,7 +1,8 @@
 // Settings view: providers, agent behaviour, tool permissions, MCP servers, data export/import.
-import { h, toast, download, pickFile, fmtBytes } from './dom.js';
+import { h, toast, pickFile, fmtBytes } from './dom.js';
 import { S, saveSettings, uid, exportAll, importAll, deleteAllConvs, storageEstimate } from './state.js';
 import { fetchModels } from './providers.js';
+import { rpc, info } from './host.js';
 import { TOOLS, DEFAULT_MODE, toolMode } from './tools.js';
 import { listServerTools } from './mcp.js';
 
@@ -113,12 +114,12 @@ export function renderSettings(view, { onChange }) {
 
   // ---- data ----
   const includeSecrets = h('input', { type: 'checkbox' });
+  const includeCode = h('input', { type: 'checkbox', checked: true });
   const usage = h('span', { class: 'small muted' });
   storageEstimate().then((e) => { if (e.usage != null) usage.textContent = `${fmtBytes(e.usage)} used locally`; });
   const doExport = async () => {
     try {
-      const zip = await exportAll({ includeSecrets: includeSecrets.checked });
-      download(`wallycan-export-${new Date().toISOString().slice(0, 10)}.zip`, zip, 'application/zip');
+      await exportAll({ includeSecrets: includeSecrets.checked, includeCode: includeCode.checked });
     } catch (e) { toast(`Export failed: ${e.message}`, 'error'); }
   };
   const doImport = async () => {
@@ -131,6 +132,15 @@ export function renderSettings(view, { onChange }) {
       onChange(); again();
     } catch (e) { toast(`Import failed: ${e.message}`, 'error'); }
   };
+
+  const codeInfo = h('div', { class: 'small' });
+  rpc('vcs', { op: 'log', args: [5] }).then(async (log) => {
+    const st = await rpc('vcs', { op: 'status' });
+    codeInfo.replaceChildren(
+      st.dirty && h('p', { class: 'notice' }, `${st.changes.length} file(s) edited but not yet activated.`),
+      info.updateAvailable && h('p', { class: 'notice' }, 'A newer factory version is available. Ask the agent to merge it, or reset to factory in recovery mode.'),
+      ...log.map((c) => h('div', { class: 'verrow' }, h('code', null, c.short), ` ${c.message} `, h('span', { class: 'muted' }, `· ${c.author} · ${new Date(c.time).toLocaleString()}`))));
+  }).catch(() => {});
 
   view.replaceChildren(h('div', { class: 'page settings' },
     section('Providers',
@@ -170,6 +180,7 @@ export function renderSettings(view, { onChange }) {
     section('Your data',
       h('p', { class: 'small muted' }, 'Conversations, trajectories, skills, memory and settings live in this browser’s private file system (OPFS). Nothing is sent anywhere except to the model provider you choose. ', usage),
       h('label', { class: 'check' }, includeSecrets, 'Include API keys and MCP headers in the export'),
+      h('label', { class: 'check' }, includeCode, 'Include the app’s own code and its version history'),
       h('div', { class: 'row' },
         h('button', { class: 'primary', onclick: doExport }, 'Download everything (.zip)'),
         h('button', { onclick: doImport }, 'Import .zip')),
@@ -180,5 +191,12 @@ export function renderSettings(view, { onChange }) {
           toast('Conversations deleted');
           again();
         } }, 'Delete all conversations'),
-        h('button', { onclick: () => chrome.tabs.create({ url: location.href }) }, 'Open in a full tab')))));
+        h('button', { onclick: () => rpc('openTab', {}) }, 'Open in a full tab'))),
+
+    section('App code',
+      h('p', { class: 'small muted' }, 'The app runs from a copy of its code kept in this browser, which the agent can modify on request. Every change is saved as a version. If a change breaks the app, it falls back to the last working version; recovery mode can restore any version or the factory code.'),
+      codeInfo,
+      h('div', { class: 'row' },
+        h('button', { onclick: () => rpc('recovery') }, 'Open recovery mode'),
+        h('span', { class: 'small muted' }, `Extension v${info.version}`)))));
 }

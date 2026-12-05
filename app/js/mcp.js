@@ -1,5 +1,6 @@
 // Minimal MCP client over Streamable HTTP (JSON or SSE responses), plus tool discovery for the agent.
 import { parseHeaders } from './providers.js';
+import { hostFetch, info } from './host.js';
 
 const PROTOCOL = '2025-06-18';
 
@@ -20,7 +21,7 @@ class McpClient {
     };
     if (this.session) h['Mcp-Session-Id'] = this.session;
     if (this.version) h['MCP-Protocol-Version'] = this.version;
-    return fetch(this.server.url, { method: 'POST', headers: h, body: JSON.stringify(body), signal });
+    return hostFetch(this.server.url, { method: 'POST', headers: h, body: JSON.stringify(body), signal });
   }
 
   async rpc(method, params, signal) {
@@ -61,7 +62,7 @@ class McpClient {
       const r = await this.rpc('initialize', {
         protocolVersion: PROTOCOL,
         capabilities: {},
-        clientInfo: { name: 'wallycan', version: chrome.runtime.getManifest().version },
+        clientInfo: { name: 'wallycan', version: info.version },
       }, signal);
       this.version = r.protocolVersion || PROTOCOL;
       await this.post({ jsonrpc: '2.0', method: 'notifications/initialized' }, signal).catch(() => {});

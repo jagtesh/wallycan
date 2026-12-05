@@ -1,6 +1,6 @@
 // Side panel shell: chat, conversation drawer, trajectory view, view switching.
 import { h, md, toast, download, fmtTime, fmtMs, fmtNum } from './dom.js';
-import { S, loadSettings, loadIndex, newConv, loadConv, deleteConv, providerById, seedBuiltinSkills } from './state.js';
+import { S, loadSettings, loadIndex, newConv, loadConv, deleteConv, providerById, seedBuiltinSkills, loadSession, saveSession } from './state.js';
 import { AgentRun } from './agent.js';
 import { openModelPicker } from './modelpicker.js';
 import { renderSettings, syncWebMcpShim } from './settings.js';
@@ -127,15 +127,17 @@ let pendingApproval = null;
 function approve({ name, args, tool }) {
   return new Promise((resolve) => {
     const answer = (a) => { pendingApproval?.el.remove(); pendingApproval = null; resolve(a); };
-    const { code, ...rest } = args || {};
+    let { code, ...rest } = args || {};
+    if (name === 'code_edit') { code = `${rest.path}\n${String(rest.old_text).split('\n').map((l) => `- ${l}`).join('\n')}\n${String(rest.new_text).split('\n').map((l) => `+ ${l}`).join('\n')}`; rest = {}; }
+    if (name === 'code_write') { code = `${rest.path}\n${rest.content}`; rest = {}; }
     const el = h('div', { class: 'approval' },
       h('div', { class: 'ahead' }, 'Allow ', h('b', null, name), '?'),
-      h('div', { class: 'muted small' }, tool.risk === 'code' ? 'Runs code in your browser.' : tool.risk === 'mcp' ? 'Calls an external MCP server.' : 'Acts in your browser.'),
+      h('div', { class: 'muted small' }, tool.risk === 'self' ? 'Changes this app’s own code. Review it before allowing.' : tool.risk === 'code' ? 'Runs code in your browser.' : tool.risk === 'mcp' ? 'Calls an external MCP server.' : 'Acts in your browser.'),
       code != null && h('pre', null, String(code)),
       Object.keys(rest).length > 0 && h('pre', null, JSON.stringify(rest, null, 2)),
       h('div', { class: 'row' },
         h('button', { class: 'primary', onclick: () => answer('once') }, 'Allow once'),
-        h('button', { onclick: () => answer('always') }, 'Always in this chat'),
+        tool.risk !== 'self' && h('button', { onclick: () => answer('always') }, 'Always in this chat'),
         h('button', { class: 'danger', onclick: () => answer('deny') }, 'Deny')));
     pendingApproval = { el, deny: () => answer('deny') };
     if (current !== 'chat') show('chat'); else { msgsEl.append(el); toBottom(); }
@@ -211,13 +213,8 @@ function autosize() {
   input.style.height = `${Math.min(input.scrollHeight, 180)}px`;
 }
 
-async function send() {
-  if (S.run) { pendingApproval?.deny(); S.run.stop(); return; }
-  const text = input.value.trim();
-  if (!text) return;
-  if (!S.settings.current.model) { toast('Choose a model first', 'error'); openModelPicker(paintModel); return; }
-  input.value = '';
-  autosize();
+/** Run the agent (fn receives the AgentRun) with the UI wired up. */
+async function withRun(fn) {
   const run = new AgentRun(S.conv, {
     onMessage: putMsg,
     onUpdate: putLive,
@@ -227,13 +224,55 @@ async function send() {
   S.run = run;
   paintHeader();
   try {
-    await run.run(text);
+    await fn(run);
   } catch (e) {
     toast(e.message, 'error');
   } finally {
     S.run = null;
     paintHeader();
     if (current === 'chat') renderChat(); else if (current === 'trajectory') renderTrajectory();
+  }
+}
+
+async function send() {
+  if (S.run) { pendingApproval?.deny(); S.run.stop(); return; }
+  const text = input.value.trim();
+  if (!text) return;
+  if (!S.settings.current.model) { toast('Choose a model first', 'error'); openModelPicker(paintModel); return; }
+  input.value = '';
+  autosize();
+  rememberSession();
+  await withRun((run) => run.run(text));
+}
+
+// ---------- session: survive the app reloading itself ----------
+let sessionTimer;
+function rememberSession() {
+  clearTimeout(sessionTimer);
+  sessionTimer = setTimeout(() => saveSession({ convId: S.conv.messages.length ? S.conv.id : null, view: current, draft: input.value }).catch(() => {}), 300);
+}
+
+/** Called once the host has put this instance on screen. */
+async function onActivate(m) {
+  const session = await loadSession();
+  if (m.rolledBack) {
+    await saveSession({ resume: null });
+    toast('The last code change did not start, so the previous working version was restored. The failed version is kept in the history.', 'error');
+    return;
+  }
+  if (!m.reload) { // ordinary start: begin fresh, drop any stale resume marker
+    if (session.resume) await saveSession({ resume: null });
+    return;
+  }
+  // We are the new code replacing a running instance: pick up exactly where it was.
+  const conv = session.convId ? await loadConv(session.convId) : null;
+  if (conv) openConv(conv);
+  if (session.view && session.view !== current) show(session.view);
+  if (session.draft) { input.value = session.draft; autosize(); }
+  if (session.resume && conv && session.resume.convId === conv.id) {
+    await saveSession({ resume: null });
+    show('chat');
+    await withRun((run) => run.resume(session.resume, m.reload));
   }
 }
 
@@ -250,6 +289,7 @@ function openConv(conv) {
   conv.usage ||= { prompt: 0, completion: 0 };
   paintHeader();
   show(current === 'trajectory' ? 'trajectory' : 'chat');
+  rememberSession();
 }
 
 // ---------- drawer ----------
@@ -283,7 +323,7 @@ async function boot() {
   await seedBuiltinSkills();
   syncWebMcpShim().catch(() => {});
 
-  $('tabs').addEventListener('click', (e) => { if (e.target.dataset.view) show(e.target.dataset.view); });
+  $('tabs').addEventListener('click', (e) => { if (e.target.dataset.view) { show(e.target.dataset.view); rememberSession(); } });
   $('btn-new').addEventListener('click', () => { openConv(newConv()); show('chat'); input.focus(); });
   $('btn-history').addEventListener('click', () => { $('drawer').hidden = false; paintDrawer(); $('drawer-search').focus(); });
   $('btn-drawer-close').addEventListener('click', () => { $('drawer').hidden = true; });
@@ -291,7 +331,7 @@ async function boot() {
   $('drawer-search').addEventListener('input', paintDrawer);
   $('btn-model').addEventListener('click', () => openModelPicker(paintModel));
   $('btn-send').addEventListener('click', send);
-  input.addEventListener('input', autosize);
+  input.addEventListener('input', () => { autosize(); rememberSession(); });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!S.run) send(); }
   });
@@ -302,7 +342,8 @@ async function boot() {
   input.focus();
 }
 
-boot().catch((e) => {
-  console.error(e);
-  view.replaceChildren(h('div', { class: 'page' }, h('div', { class: 'error' }, `Failed to start: ${e.message}`)));
-});
+// If boot throws, the import of this module fails and the host treats the start as failed
+// (it then falls back to the last working version). Only report ready once the UI is up.
+await boot();
+globalThis.HOST.ready();
+globalThis.HOST.onActivate((m) => onActivate(m).catch((e) => toast(e.message, 'error')));

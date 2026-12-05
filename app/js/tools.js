@@ -1,7 +1,9 @@
 // Built-in agent tools. Each: { name, description, parameters, risk, run(args, ctx) }.
-// risk: 'read' (observe), 'act' (drive pages), 'code' (arbitrary code / raw protocol).
+// risk: 'read' (observe), 'act' (drive pages), 'code' (arbitrary code / raw protocol),
+// 'self' (changes this app's own code).
 import * as cdp from './cdp.js';
-import { runInSandbox, activeTabId } from './sandbox-host.js';
+import { runInSandbox, activeTabId, rpc } from './host.js';
+import * as fs from './store.js';
 import {
   listSkills, getSkill, saveSkill, deleteSkill, bumpSkillRuns,
   listMemories, getMemory, saveMemory, deleteMemory, MEMORY_TYPES,
@@ -218,6 +220,12 @@ function sandboxResult(r) {
 
 const SANDBOX_API = `Available in scope: \`chrome\` (every extension API method, called as async functions, e.g. \`await chrome.tabs.query({})\`, \`await chrome.tabGroups.update(id, {title})\`, \`await chrome.bookmarks.search(q)\`; callbacks/event listeners are not supported; read a constant with a zero-arg call such as \`await chrome.runtime.id()\`), \`pageEval(tabId, code)\` (run an async function body inside a page, returns its JSON value; tabId null = active tab), \`cdp(tabId, method, params)\`, \`activeTab()\`, \`xfetch(url, opts)\` → {ok,status,headers,text} (cross-origin fetch with the extension's host access), \`sleep(ms)\`, \`console.log\` (captured), \`args\`.`;
 
+function codePath(path) {
+  const p = String(path || '').replace(/^\/+/, '').replace(/^app\//, '');
+  if (!p || p.split('/').includes('..')) throw new Error(`Bad path ${path}`);
+  return `app/${p}`;
+}
+
 // ---------- tool table ----------
 export const TOOLS = [
   {
@@ -247,7 +255,9 @@ export const TOOLS = [
         else { tabId = await tabOf(args); await chrome.tabs.update(tabId, { url }); }
       } else if (args.action) {
         tabId = await tabOf(args);
-        await ({ back: chrome.tabs.goBack, forward: chrome.tabs.goForward, reload: chrome.tabs.reload })[args.action].call(chrome.tabs, tabId);
+        const fn = { back: 'goBack', forward: 'goForward', reload: 'reload' }[args.action];
+        if (!fn) throw new Error(`Unknown action ${args.action}`);
+        await chrome.tabs[fn](tabId);
       } else throw new Error('Provide url or action');
       const t = await waitForLoad(tabId);
       return t ? tabInfo(t) : 'Tab closed';
@@ -474,10 +484,94 @@ export const TOOLS = [
     parameters: obj({ id: { type: 'string' }, maxChars: { type: 'integer', description: 'Default 12000.' } }, ['id']),
     async run({ id, maxChars }) { return conversationTranscript(id, maxChars || 12000); },
   },
+  // ---- self-modification: the app's own code lives in OPFS under app/ ----
+  {
+    name: 'code_list', risk: 'read', group: 'self',
+    description: "List the files of your own app code (paths relative to app/), with sizes, plus uncommitted changes. Read the modifying-yourself skill before changing anything.",
+    parameters: obj({}),
+    async run() {
+      const files = (await fs.walk('app')).map((f) => `${f.path.slice(4)} (${f.data.length} bytes)`);
+      const st = await rpc('vcs', { op: 'status' });
+      return { files, uncommitted: st.changes, head: st.head?.slice(0, 8), lastWorking: st.good?.slice(0, 8), factory: st.upstream?.slice(0, 8) };
+    },
+  },
+  {
+    name: 'code_read', risk: 'read', group: 'self',
+    description: 'Read one of your own code files with line numbers. Optional 1-based line range (default: first 400 lines).',
+    parameters: obj({ path: { type: 'string', description: 'e.g. js/app.js or css/user.css' }, from: { type: 'integer' }, to: { type: 'integer' } }, ['path']),
+    async run({ path, from, to }) {
+      const t = await fs.readText(codePath(path));
+      if (t == null) throw new Error(`No file ${path}`);
+      const lines = t.split('\n');
+      const a = Math.max(1, from || 1);
+      const b = Math.min(lines.length, to || a + 399);
+      return `${path} — lines ${a}-${b} of ${lines.length}\n${lines.slice(a - 1, b).map((l, i) => `${a + i}\t${l}`).join('\n')}`;
+    },
+  },
+  {
+    name: 'code_edit', risk: 'self', group: 'self',
+    description: 'Change one of your own code files by replacing an exact piece of text (it must occur exactly once; include surrounding lines to make it unique). Changes take effect only after app_reload.',
+    parameters: obj({ path: { type: 'string' }, old_text: { type: 'string' }, new_text: { type: 'string' } }, ['path', 'old_text', 'new_text']),
+    async run({ path, old_text, new_text }) {
+      const t = await fs.readText(codePath(path));
+      if (t == null) throw new Error(`No file ${path}`);
+      const n = t.split(old_text).length - 1;
+      if (n !== 1) throw new Error(`old_text occurs ${n} times in ${path}; it must occur exactly once`);
+      await fs.writeText(codePath(path), t.replace(old_text, () => new_text));
+      return `Edited ${path}. Not live until app_reload.`;
+    },
+  },
+  {
+    name: 'code_write', risk: 'self', group: 'self',
+    description: 'Create or completely replace one of your own code files. Prefer code_edit for changes to existing files. Not live until app_reload.',
+    parameters: obj({ path: { type: 'string' }, content: { type: 'string' } }, ['path', 'content']),
+    async run({ path, content }) {
+      await fs.writeText(codePath(path), content);
+      return `Wrote ${path} (${content.length} chars). Not live until app_reload.`;
+    },
+  },
+  {
+    name: 'code_delete', risk: 'self', group: 'self',
+    description: 'Delete one of your own code files.',
+    parameters: obj({ path: { type: 'string' } }, ['path']),
+    async run({ path }) { await fs.remove(codePath(path)); return `Deleted ${path}.`; },
+  },
+  {
+    name: 'code_diff', risk: 'read', group: 'self',
+    description: 'Show a unified diff between two versions of your code. Version names: worktree (the files now), HEAD (last saved version), good (last version that started), factory (as shipped), or a commit id from code_history. Default: HEAD → worktree, i.e. your uncommitted changes.',
+    parameters: obj({ from: { type: 'string' }, to: { type: 'string' }, path: { type: 'string', description: 'Limit to one file.' } }),
+    async run({ from, to, path }) { return rpc('vcs', { op: 'diff', args: [from || 'HEAD', to || 'worktree', path] }); },
+  },
+  {
+    name: 'code_history', risk: 'read', group: 'self',
+    description: 'List saved versions of your code, newest first (id, message, author, time, and which is HEAD / good / upstream).',
+    parameters: obj({ limit: { type: 'integer' }, from: { type: 'string', description: 'HEAD (default) or upstream.' } }),
+    async run({ limit, from }) { return rpc('vcs', { op: 'log', args: [limit || 20, from || 'HEAD'] }); },
+  },
+  {
+    name: 'code_restore', risk: 'self', group: 'self',
+    description: 'Replace your code files with a saved version (good, factory, HEAD to discard uncommitted edits, or a commit id). History is kept: this adds a new version. Follow with app_reload.',
+    parameters: obj({ version: { type: 'string' } }, ['version']),
+    async run({ version }) {
+      const r = await rpc('vcs', { op: 'restore', args: [version, 'agent'] });
+      return `Files now match ${r.restored.slice(0, 8)}. Call app_reload to run them.`;
+    },
+  },
+  {
+    name: 'app_reload', risk: 'self', group: 'self',
+    description: 'Start your edited code. The new code is started in the background first: if it fails to start you get the error back here and keep running the old code, so you can fix it and try again. If it starts, the edit is saved as a version with your message, the app switches to it, and this conversation continues in the new code.',
+    parameters: obj({ message: { type: 'string', description: 'One line describing the change, like a commit message.' } }, ['message']),
+    async run({ message }, ctx) {
+      await ctx.beforeReload();
+      const r = await rpc('reload', { message }); // only returns if the new code failed to start
+      await ctx.reloadFailed();
+      throw new Error(`The new code did not start, so nothing was switched and you are still running the previous code. Fix it and call app_reload again, or code_restore HEAD to drop the edits.\n${r.error}`);
+    },
+  },
 ];
 
 /** Default permission per risk class; overridable per tool in settings. */
-export const DEFAULT_MODE = { read: 'auto', act: 'auto', code: 'ask', mcp: 'ask' };
+export const DEFAULT_MODE = { read: 'auto', act: 'auto', code: 'ask', mcp: 'ask', self: 'ask' };
 
 export function toolMode(settings, tool) {
   return settings.tools[tool.name] || (tool.risk === 'mcp' && settings.tools['mcp:*']) || DEFAULT_MODE[tool.risk] || 'ask';

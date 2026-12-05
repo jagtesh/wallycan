@@ -1,5 +1,6 @@
 // OpenAI-compatible chat completions (streaming + tool calls) and model listing.
 import * as fs from './store.js';
+import { hostFetch } from './host.js';
 
 export function baseUrl(provider) {
   return String(provider.baseUrl || '').trim().replace(/\/+$/, '').replace(/\/(chat\/completions|models)$/, '');
@@ -53,7 +54,7 @@ function normalizeModel(m) {
 const cachePath = (p) => `cache/models-${p.id}.json`;
 
 export async function fetchModels(provider) {
-  const res = await fetch(`${baseUrl(provider)}/models`, { headers: headers(provider, false) });
+  const res = await hostFetch(`${baseUrl(provider)}/models`, { headers: headers(provider, false) });
   if (!res.ok) throw apiError(res.status, await res.text());
   const j = await res.json();
   const raw = Array.isArray(j) ? j : j.data || j.models || [];
@@ -86,7 +87,7 @@ function mergeReasoningDetails(list, incoming) {
 export async function chat({ provider, model, messages, tools, signal, onDelta }) {
   const body = { model, messages, stream: true, stream_options: { include_usage: true } };
   if (tools?.length) { body.tools = tools; body.tool_choice = 'auto'; }
-  const post = () => fetch(`${baseUrl(provider)}/chat/completions`, {
+  const post = () => hostFetch(`${baseUrl(provider)}/chat/completions`, {
     method: 'POST', headers: headers(provider, true), body: JSON.stringify(body), signal,
   });
 

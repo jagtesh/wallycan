@@ -1,0 +1,2 @@
+/* Custom styles. Loaded after app.css, so rules here win. The agent puts restyling here
+   rather than editing app.css, which keeps factory updates easy to merge. */

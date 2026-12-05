@@ -178,3 +178,4 @@ h3.group .muted { text-transform: none; font-weight: 400; }
 .clamp3 { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; margin-top: 4px; }
 #tabs { overflow-x: auto; }
 .drawer-panel .bar strong { flex: 1; padding-left: 6px; }
+.verrow { padding: 3px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

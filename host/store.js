@@ -44,6 +44,18 @@ export function writeBytes(path, data) {
   });
 }
 
+export async function exists(path) {
+  try {
+    const parts = split(path);
+    const name = parts.pop();
+    await (await dirOf(parts, false)).getFileHandle(name);
+    return true;
+  } catch (e) {
+    if (missing(e)) return false;
+    throw e;
+  }
+}
+
 export async function readText(path) {
   const b = await readBytes(path);
   return b ? dec.decode(b) : null;

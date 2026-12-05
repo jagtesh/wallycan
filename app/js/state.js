@@ -1,6 +1,6 @@
 // App state + persistence (settings, conversations, skills) on top of OPFS.
 import * as fs from './store.js';
-import { createZip, readZip } from './zip.js';
+import { rpc } from './host.js';
 import { BUILTIN_SKILLS } from './builtin-skills.js';
 
 export const OPENROUTER_URL = 'https://openrouter.ai/api/v1';
@@ -279,62 +279,24 @@ export async function conversationTranscript(id, maxChars = 12000) {
   return text.length > maxChars ? `${text.slice(0, maxChars)}\n[…truncated; ${text.length - maxChars} more characters]` : text;
 }
 
-// ---------- export / import ----------
-const enc = new TextEncoder();
-const dec = new TextDecoder();
-
-/** Everything in OPFS as a zip. API keys and MCP headers are blanked unless includeSecrets. */
-export async function exportAll({ includeSecrets = false } = {}) {
+// ---------- export / import (done by the host, so it also works from recovery mode) ----------
+/** Download a zip of everything. includeCode adds the app's own code and its version history. */
+export async function exportAll({ includeSecrets = false, includeCode = true } = {}) {
   await fs.writeJSON('settings.json', S.settings);
-  const files = (await fs.walk()).filter((f) => f.data && !f.path.startsWith('cache/'));
-  if (!includeSecrets) {
-    for (const f of files) {
-      if (f.path !== 'settings.json') continue;
-      const s = JSON.parse(dec.decode(f.data));
-      for (const p of s.providers || []) { p.apiKey = ''; if (p.extraHeaders) p.extraHeaders = ''; }
-      for (const m of s.mcpServers || []) m.headers = '';
-      f.data = enc.encode(JSON.stringify(s, null, 2));
-    }
-  }
-  files.push({
-    path: 'manifest.json',
-    data: enc.encode(JSON.stringify({ app: 'wallycan', format: 1, exportedAt: new Date().toISOString(), includesSecrets: includeSecrets }, null, 2)),
-  });
-  return createZip(files);
+  return rpc('export', { includeSecrets, includeCode });
 }
 
-const IMPORTABLE = /^(settings\.json|conversations\/[\w.-]+\.json|skills\/[\w.-]+\.json|memory\/[\w.-]+\.md)$/;
-
-/** Merge a previously exported zip into OPFS. Returns counts. */
+/** Merge a previously exported zip (data only; code is restored from recovery mode). Returns counts. */
 export async function importAll(u8) {
-  const counts = { conversations: 0, skills: 0, memories: 0, settings: 0, skipped: 0 };
-  for (const f of await readZip(u8)) {
-    if (!IMPORTABLE.test(f.path)) { counts.skipped++; continue; }
-    if (f.path === 'settings.json') {
-      const incoming = JSON.parse(dec.decode(f.data));
-      // Keep secrets we already have when the export had them blanked.
-      for (const p of incoming.providers || []) {
-        const mine = providerById(p.id);
-        if (mine && !p.apiKey) p.apiKey = mine.apiKey;
-        if (mine && !p.extraHeaders) p.extraHeaders = mine.extraHeaders || '';
-      }
-      for (const m of incoming.mcpServers || []) {
-        const mine = S.settings.mcpServers.find((x) => x.id === m.id);
-        if (mine && !m.headers) m.headers = mine.headers;
-      }
-      S.settings = { ...S.settings, ...incoming };
-      await fs.writeJSON('settings.json', S.settings);
-      counts.settings++;
-    } else {
-      await fs.writeBytes(f.path, f.data);
-      counts[f.path.startsWith('skills/') ? 'skills' : f.path.startsWith('memory/') ? 'memories' : 'conversations']++;
-    }
-  }
-  await fs.remove(INDEX); // rebuilt on next load
+  await fs.writeJSON('settings.json', S.settings);
+  const counts = await rpc('import', { bytes: u8 });
+  await loadSettings();
   await loadIndex();
   return counts;
 }
 
-export async function storageEstimate() {
-  try { return await navigator.storage.estimate(); } catch { return {}; }
-}
+export const storageEstimate = () => rpc('estimate').catch(() => ({}));
+
+// ---------- session (what to bring back after the app reloads itself) ----------
+export const loadSession = () => fs.readJSON('session.json', {});
+export const saveSession = (patch) => loadSession().then((cur) => fs.writeJSON('session.json', { ...cur, ...patch }));

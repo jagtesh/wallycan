@@ -1,0 +1,21 @@
+[
+  "css/app.css",
+  "css/user.css",
+  "index.html",
+  "js/agent.js",
+  "js/app.js",
+  "js/builtin-skills.js",
+  "js/cdp.js",
+  "js/dom.js",
+  "js/host.js",
+  "js/mcp.js",
+  "js/memory.js",
+  "js/modelpicker.js",
+  "js/providers.js",
+  "js/search.js",
+  "js/settings.js",
+  "js/skills.js",
+  "js/state.js",
+  "js/store.js",
+  "js/tools.js"
+]

@@ -1,4 +1,5 @@
-// Host side of the eval sandbox: owns the iframe and services its RPC calls with real chrome.* APIs.
+// Runs model-written code (browser_js, skill code) in a hidden sandboxed iframe (runner.html)
+// and services its chrome.* / cdp / fetch calls with the real APIs.
 import * as cdp from './cdp.js';
 
 let frame = null;
@@ -9,7 +10,7 @@ let runSeq = 0;
 function ensureFrame() {
   if (ready) return ready;
   frame = document.createElement('iframe');
-  frame.src = chrome.runtime.getURL('sandbox.html');
+  frame.src = chrome.runtime.getURL('runner.html');
   frame.style.display = 'none';
   ready = new Promise((resolve) => frame.addEventListener('load', () => resolve(frame), { once: true }));
   document.body.append(frame);
@@ -34,7 +35,7 @@ export async function activeTabId() {
   return others[0].id;
 }
 
-async function callChrome(path, args) {
+export async function callChrome(path, args) {
   let parent = null;
   let obj = chrome;
   for (const k of path) { parent = obj; obj = obj?.[k]; }

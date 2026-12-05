@@ -1,4 +1,5 @@
 // Small DOM helpers and a safe markdown renderer.
+import { download as hostDownload } from './host.js';
 
 export function h(tag, props, ...kids) {
   const el = document.createElement(tag);
@@ -52,14 +53,8 @@ export function md(src) {
   return out.join('');
 }
 
-export function download(name, data, type = 'application/octet-stream') {
-  const url = URL.createObjectURL(data instanceof Blob ? data : new Blob([data], { type }));
-  const a = h('a', { href: url, download: name });
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30000);
-}
+/** Save a file to the user's downloads (performed by the host page). */
+export const download = (name, data, type) => hostDownload(name, data, type).catch((e) => toast(`Download failed: ${e.message}`, 'error'));
 
 export function pickFile(accept) {
   return new Promise((resolve) => {

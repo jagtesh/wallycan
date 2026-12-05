@@ -1,4 +1,4 @@
-// Service worker: deliberately tiny. The agent itself runs in the side panel page.
+// Service worker: deliberately tiny. The agent runs in the side panel (panel.html hosts the app).
 
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
 
@@ -24,5 +24,16 @@ async function installLocalhostRule() {
   }
 }
 
-chrome.runtime.onInstalled.addListener(installLocalhostRule);
+// Always-available way into recovery mode, independent of the (self-modifiable) app:
+// right-click the toolbar icon.
+function installMenu() {
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({ id: 'recovery', title: 'Recovery mode (repair, versions, download data)', contexts: ['action'] });
+  });
+}
+chrome.contextMenus.onClicked.addListener((info) => {
+  if (info.menuItemId === 'recovery') chrome.tabs.create({ url: chrome.runtime.getURL('panel.html#recovery') });
+});
+
+chrome.runtime.onInstalled.addListener(() => { installLocalhostRule(); installMenu(); });
 chrome.runtime.onStartup.addListener(installLocalhostRule);

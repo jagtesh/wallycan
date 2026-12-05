@@ -4,45 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>WallyCan</title>
-  <link rel="stylesheet" href="css/app.css">
+  <link rel="stylesheet" href="host/host.css">
 </head>
 <body>
-  <header id="top">
-    <div class="bar">
-      <button id="btn-history" class="icon" title="Conversations" aria-label="Conversations">☰</button>
-      <div id="conv-title">New chat</div>
-      <button id="btn-new" class="icon" title="New chat" aria-label="New chat">＋</button>
-    </div>
-    <nav id="tabs">
-      <button data-view="chat">Chat</button>
-      <button data-view="trajectory">Trajectory</button>
-      <button data-view="skills">Skills</button>
-      <button data-view="memory">Memory</button>
-      <button data-view="settings">Settings</button>
-    </nav>
-  </header>
-
-  <main id="view"></main>
-
-  <footer id="composer">
-    <textarea id="input" rows="1" placeholder="Ask WallyCan to do something in your browser…"></textarea>
-    <div class="row">
-      <button id="btn-model" class="model" title="Choose model"></button>
-      <button id="btn-send" class="primary">Send</button>
-    </div>
-  </footer>
-
-  <aside id="drawer" hidden>
-    <div class="drawer-panel">
-      <div class="bar">
-        <strong>Conversations</strong>
-        <button id="btn-drawer-close" class="icon" aria-label="Close">✕</button>
-      </div>
-      <input id="drawer-search" type="search" placeholder="Search conversations…">
-      <div id="drawer-list"></div>
-    </div>
-  </aside>
-
-  <script type="module" src="js/app.js"></script>
+  <div id="splash">Starting WallyCan…</div>
+  <div id="stage"></div>
+  <div id="recovery" hidden></div>
+  <script type="module" src="host/boot.js"></script>
 </body>
 </html>

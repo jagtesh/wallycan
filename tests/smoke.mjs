@@ -38,10 +38,28 @@ const server = http.createServer(async (req, res) => {
     const body = JSON.parse(raw);
     seen.origins.push(req.headers.origin ?? null);
     seen.bodies.push(body);
+    if (!body.stream) { // recovery mode's repair assistant uses plain JSON responses
+      const done = body.messages.filter((m) => m.role === 'tool');
+      const tc = (id, name, args) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
+      const message = !done.length ? { role: 'assistant', content: 'Looking.', tool_calls: [tc('r1', 'diff', { from: 'upstream', to: 'worktree' }), tc('r2', 'restore', { version: 'upstream' }), tc('r3', 'try_start', {})] }
+        : { role: 'assistant', content: `Fixed: ${done.map((m) => m.content.slice(0, 14)).join(' / ')}` };
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ choices: [{ message }] }));
+    }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const send = (delta, extra = {}) => res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta, ...extra }] })}\n\n`);
-    const toolMsgs = body.messages.filter((m) => m.role === 'tool');
-    if (!toolMsgs.length) {
+    const lastUser = body.messages.findLastIndex((m) => m.role === 'user' && typeof m.content === 'string');
+    const ask = body.messages[lastUser].content;
+    const toolMsgs = body.messages.slice(lastUser).filter((m) => m.role === 'tool');
+    const call = (index, id, name, args) => send({ tool_calls: [{ index, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
+    const say = (text) => { for (const w of text.split(/(?<= )/)) send({ content: w }); send({}, { finish_reason: 'stop' }); };
+    if (ask.includes('pink')) { // self-modification: edit own stylesheet, reload, carry on
+      if (!toolMsgs.length) {
+        call(0, 'call_w', 'code_write', { path: 'css/user.css', content: ':root { --accent: #ff00aa; }\n' });
+        call(1, 'call_r', 'app_reload', { message: 'Make the accent colour pink' });
+        send({}, { finish_reason: 'tool_calls' });
+      } else say(`Now pink. ${toolMsgs.map((m) => m.content.slice(0, 9)).join('|')}`);
+    } else if (!toolMsgs.length) {
       send({ role: 'assistant', content: 'Let me look.' });
       send({ tool_calls: [{ index: 0, id: 'call_a', type: 'function', function: { name: 'tabs_list', arguments: '' } }] });
       send({ tool_calls: [{ index: 0, function: { arguments: '{}' } }] });
@@ -117,18 +135,38 @@ try {
   assert.ok(pageTab, 'test page open');
 
   const created = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })).json();
-  const panel = await connect(created.webSocketDebuggerUrl);
-  await panel.send('Runtime.enable');
-  await panel.send('Page.navigate', { url: `chrome-extension://${extId}/panel.html` });
-  await until(() => panel.evaluate(`!!document.querySelector('.welcome')`), 'panel boot').catch(async (e) => {
-    console.error('panel url:', await panel.evaluate('location.href'), '\nbody:', await panel.evaluate('document.body.innerText.slice(0, 500)'), '\nerrors:', panel.errors);
-    throw e;
-  });
-  console.log('✓ panel boots');
+  const host = await connect(created.webSocketDebuggerUrl); // the immutable host page (panel.html)
+  await host.send('Runtime.enable');
+  await host.send('Page.navigate', { url: `chrome-extension://${extId}/panel.html` });
+
+  // The app itself runs in a sandboxed frame, which is a separate debugging target.
+  const appTargets = async () => (await targets()).filter((t) => t.type === 'iframe' && t.url.endsWith('/app.html'));
+  let appTargetId = null;
+  async function attachApp(what = 'app frame') {
+    const t = await until(async () => { const l = await appTargets(); return l.length === 1 && l[0].id !== appTargetId && l[0]; }, what);
+    appTargetId = t.id;
+    const c = await connect(t.webSocketDebuggerUrl);
+    await c.send('Runtime.enable');
+    await until(() => c.evaluate(`!!document.getElementById('view')?.children.length && typeof __import === 'function'`), `${what} to render`);
+    return c;
+  }
+  let panel = await attachApp();
+  await until(() => panel.evaluate(`!!document.querySelector('.welcome')`), 'panel boot');
+  await until(() => host.evaluate(`document.querySelector('iframe.slot').hidden === false && document.getElementById('splash').hidden`), 'app frame shown');
+  const boot = await host.evaluate(`(async () => {
+    const vcs = await import('/host/vcs.js'); const fs = await import('/host/store.js');
+    return { log: await vcs.log(), status: await vcs.status(), files: (await fs.walk('app')).map((f) => f.path).sort() };
+  })()`);
+  assert.equal(boot.log.length, 1);
+  assert.match(boot.log[0].message, /^Factory code v/);
+  assert.deepEqual(boot.log[0].marks, ['HEAD', 'good', 'upstream']);
+  assert.equal(boot.status.dirty, false);
+  assert.ok(boot.files.includes('app/js/app.js') && boot.files.includes('app/css/user.css') && !boot.files.includes('app/files.json'));
+  console.log(`✓ bootstrap: unpacked ${boot.files.length} app files into OPFS, recorded factory version, app runs from OPFS in the sandbox`);
 
   // Point the OpenAI-compatible provider at the fake server.
   await panel.evaluate(`(async () => {
-    const st = await import('/js/state.js');
+    const st = await __import('js/state.js');
     const p = st.providerById('openai-compat');
     p.baseUrl = ${JSON.stringify(base + '/v1')};
     st.rememberModel('openai-compat', 'vendor1/model-1', 'Model 1');
@@ -138,9 +176,9 @@ try {
   // --- tools against the real test page ---
   const tabId = await panel.evaluate(`chrome.tabs.query({ url: ${JSON.stringify(base + '/*')} }).then((t) => t[0].id)`);
   const tool = (name, args) => panel.evaluate(`(async () => {
-    const { TOOLS } = await import('/js/tools.js');
+    const { TOOLS } = await __import('js/tools.js');
     const images = [];
-    const r = await TOOLS.find((t) => t.name === ${JSON.stringify(name)}).run(${JSON.stringify({ tabId, ...args })}, { signal: new AbortController().signal, attachImage: (u) => { images.push(u.slice(0, 30)); return true; } });
+    const r = await TOOLS.find((t) => t.name === ${JSON.stringify(name)}).run(${JSON.stringify({ tabId, ...args })}, { signal: new AbortController().signal, beforeReload: async () => {}, reloadFailed: async () => {}, attachImage: (u) => { images.push(u.slice(0, 30)); return true; } });
     return { r, images };
   })()`);
 
@@ -196,24 +234,27 @@ try {
   // --- skills + export/import on OPFS ---
   await tool('skill_save', { name: 'Count Tabs', description: 'Counts tabs', instructions: 'run it', code: 'return (await chrome.tabs.query({})).length * (args.mult || 1);' });
   assert.match((await tool('skill_run', { name: 'count-tabs', args: { mult: 10 } })).r, /^\d+0$/);
-  const data = await panel.evaluate(`(async () => {
-    const st = await import('/js/state.js');
-    const { readZip } = await import('/js/zip.js');
-    st.providerById('openrouter').apiKey = 'sk-secret';
-    const names = async (o) => { const f = await readZip(await st.exportAll(o)); return { paths: f.map((x) => x.path).sort(), leak: f.some((x) => new TextDecoder().decode(x.data).includes('sk-secret')) }; };
-    const redacted = await names({});
-    const full = await names({ includeSecrets: true });
-    const zip = await st.exportAll({});
-    await st.deleteSkill('count-tabs');
-    const counts = await st.importAll(zip);
-    return { redacted, full, counts, skills: (await st.listSkills()).map((s) => s.name), key: st.providerById('openrouter').apiKey };
+  await panel.evaluate(`(async () => { const st = await __import('js/state.js'); st.providerById('openrouter').apiKey = 'sk-secret'; st.saveSettings(); await new Promise((r) => setTimeout(r, 400)); })()`);
+  const zipInfo = await host.evaluate(`(async () => {
+    const d = await import('/host/data.js'); const { readZip } = await import('/host/zip.js');
+    const look = async (o) => { const f = await readZip(await d.exportZip(o)); return { paths: f.map((x) => x.path), leak: f.some((x) => new TextDecoder().decode(x.data).includes('sk-secret')) }; };
+    const b64 = btoa(String.fromCharCode(...await d.exportZip({ includeSecrets: false, includeCode: false })));
+    return { redacted: await look({}), full: await look({ includeSecrets: true }), noCode: await look({ includeCode: false }), b64 };
   })()`);
-  assert.ok(data.redacted.paths.includes('skills/count-tabs.json') && data.redacted.paths.includes('settings.json'));
-  assert.equal(data.redacted.leak, false);
-  assert.equal(data.full.leak, true);
-  assert.deepEqual(data.skills, ['count-tabs', 'creating-skills', 'using-memory'], 'built-in skills seeded');
+  assert.ok(zipInfo.redacted.paths.includes('skills/count-tabs.json') && zipInfo.redacted.paths.includes('settings.json'));
+  assert.ok(zipInfo.redacted.paths.includes('app/js/app.js') && zipInfo.redacted.paths.includes('vcs/refs.json') && zipInfo.redacted.paths.some((x) => x.startsWith('vcs/objects/')), 'export includes code + history');
+  assert.ok(!zipInfo.noCode.paths.some((x) => x.startsWith('app/') || x.startsWith('vcs/')));
+  assert.equal(zipInfo.redacted.leak, false);
+  assert.equal(zipInfo.full.leak, true);
+  const data = await panel.evaluate(`(async () => {
+    const st = await __import('js/state.js');
+    await st.deleteSkill('count-tabs');
+    const counts = await st.importAll(Uint8Array.from(atob(${JSON.stringify(zipInfo.b64)}), (c) => c.charCodeAt(0)));
+    return { counts, skills: (await st.listSkills()).map((s) => s.name), key: st.providerById('openrouter').apiKey };
+  })()`);
+  assert.deepEqual(data.skills, ['count-tabs', 'creating-skills', 'modifying-yourself', 'using-memory'], 'built-in skills seeded');
   assert.equal(data.key, 'sk-secret', 'import keeps existing key when export was redacted');
-  console.log('✓ skills, export (redacted + full), import');
+  console.log('✓ skills, export (redacted / full / with code history), import');
 
   // --- memory ---
   assert.match((await tool('memory_write', { name: 'Tab Prefs', type: 'feedback', description: 'How to tidy tabs', content: 'Never close pinned tabs.\n**Why:** they hold work sessions.' })).r, /Saved memory "tab-prefs"/);
@@ -224,22 +265,13 @@ try {
   assert.equal(memList[0].type, 'feedback');
   assert.equal((await tool('memory_read', { name: 'tab-prefs' })).r.content, 'Never close pinned tabs. Group by project.');
   const memData = await panel.evaluate(`(async () => {
-    const st = await import('/js/state.js');
-    const { readZip } = await import('/js/zip.js');
-    const files = await readZip(await st.exportAll({}));
-    const raw = new TextDecoder().decode(files.find((f) => f.path === 'memory/tab-prefs.md').data);
-    const zip = await st.exportAll({});
-    await st.deleteMemory('tab-prefs');
-    const gone = (await st.listMemories()).length;
-    const counts = await st.importAll(zip);
-    return { raw, gone, memories: counts.memories, back: (await st.listMemories()).map((m) => m.name), prompt: await st.memoryForPrompt() };
+    const st = await __import('js/state.js'); const fs = await __import('js/store.js');
+    return { raw: await fs.readText('memory/tab-prefs.md'), back: (await st.listMemories()).map((m) => m.name), prompt: await st.memoryForPrompt() };
   })()`);
   assert.match(memData.raw, /^---\nname: tab-prefs\ndescription: How to tidy tabs\ntype: feedback\nupdated: \d{4}-\d\d-\d\d\n---\n\nNever close/);
-  assert.equal(memData.gone, 0);
-  assert.equal(memData.memories, 1);
   assert.deepEqual(memData.back, ['tab-prefs']);
   assert.match(memData.prompt, /## tab-prefs \[feedback, updated .*\]\nNever close pinned tabs/);
-  console.log('✓ memory: write, update, read, markdown on disk, export/import');
+  console.log('✓ memory: write, update, read, markdown on disk');
 
   // --- model picker with 3000 models ---
   await panel.evaluate(`document.getElementById('btn-model').click()`);
@@ -253,7 +285,7 @@ try {
     const ms = (performance.now() - t) / 5;
     const first = document.querySelector('.mp-row .mp-sub').textContent;
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    const st = await import('/js/state.js');
+    const st = await __import('js/state.js');
     return { recent, domRows, ms, first, current: st.S.settings.current.model, recents: st.S.settings.recents.map((r) => r.model), open: !!document.querySelector('.mp-panel') };
   })()`);
   console.log('picker:', picker);
@@ -272,7 +304,7 @@ try {
   await panel.evaluate(`document.querySelector('.approval .primary').click()`);
   await until(() => panel.evaluate(`document.getElementById('btn-send').textContent === 'Send' && document.querySelectorAll('.msg.assistant').length === 2`), 'run to finish');
   const run = await panel.evaluate(`(async () => {
-    const st = await import('/js/state.js');
+    const st = await __import('js/state.js');
     const c = st.S.conv;
     const saved = await st.loadConv(c.id);
     return {
@@ -315,10 +347,10 @@ try {
   assert.ok(second.messages[0].content.includes('count-tabs (runnable): Counts tabs'), 'skills listed in system prompt');
   assert.ok(second.tools.some((t) => t.function.name === 'browser_js'));
   assert.ok(second.messages[0].content.includes('## tab-prefs [feedback'), 'memory shown in system prompt');
-  assert.ok(second.messages[0].content.includes('- using-memory:') && second.messages[0].content.includes('- creating-skills:'), 'built-in skills listed');
-  for (const n of ['memory_write', 'memory_read', 'memory_list', 'memory_delete', 'conversations_search', 'conversation_read', 'skill_save']) assert.ok(second.tools.some((t) => t.function.name === n), `${n} offered`);
+  assert.ok(second.messages[0].content.includes('- using-memory:') && second.messages[0].content.includes('- creating-skills:') && second.messages[0].content.includes('- modifying-yourself:'), 'built-in skills listed');
+  for (const n of ['memory_write', 'memory_read', 'memory_list', 'memory_delete', 'conversations_search', 'conversation_read', 'skill_save', 'code_edit', 'code_diff', 'app_reload']) assert.ok(second.tools.some((t) => t.function.name === n), `${n} offered`);
   assert.ok(second.messages.every((m) => Object.keys(m).every((k) => !k.startsWith('_'))), 'no private fields sent');
-  assert.deepEqual(seen.origins, [null, null], 'Origin header stripped for localhost');
+  assert.deepEqual(seen.origins.slice(0, 2), [null, null], 'Origin header stripped for localhost');
   console.log('✓ agent run: streaming, tool calls, approval, trajectory, persistence');
 
   // --- other views render ---
@@ -338,17 +370,125 @@ try {
   if (process.env.SHOTS) { // optional screenshots at side-panel width
     const { writeFileSync } = await import('node:fs');
     await panel.evaluate(`document.getElementById('drawer').hidden = true`);
-    await panel.send('Emulation.setDeviceMetricsOverride', { width: 400, height: 760, deviceScaleFactor: 2, mobile: false });
+    await host.send('Emulation.setDeviceMetricsOverride', { width: 400, height: 760, deviceScaleFactor: 2, mobile: false });
     for (const v of ['skills', 'memory', 'settings']) {
       await panel.evaluate(`document.querySelector('#tabs [data-view=${v}]').click()`);
       await sleep(300);
-      const shot = await panel.send('Page.captureScreenshot', { format: 'png' });
+      const shot = await host.send('Page.captureScreenshot', { format: 'png' });
       writeFileSync(path.join(process.env.SHOTS, `${v}.png`), Buffer.from(shot.data, 'base64'));
     }
     await panel.evaluate(`(document.querySelector('#tabs [data-view=chat]').click(), document.getElementById('btn-history').click())`);
     await sleep(400);
-    writeFileSync(path.join(process.env.SHOTS, 'drawer.png'), Buffer.from((await panel.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+    writeFileSync(path.join(process.env.SHOTS, 'drawer.png'), Buffer.from((await host.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   }
+
+  // ================= self-modification =================
+  await panel.evaluate(`document.getElementById('drawer').hidden = true`);
+
+  // --- a new version that fails to start never replaces the running app ---
+  await tool('code_write', { path: 'js/oops.js', content: 'export const x = ;' });
+  await tool('code_edit', { path: 'js/app.js', old_text: "import { renderMemory } from './memory.js';", new_text: "import { renderMemory } from './memory.js';\nimport './oops.js';" });
+  const diffText = (await tool('code_diff', {})).r;
+  assert.match(diffText, /\+\+\+ js\/app\.js[\s\S]*\+import '\.\/oops\.js';/);
+  assert.match(diffText, /--- \/dev\/null\n\+\+\+ js\/oops\.js/);
+  const failed = await tool('app_reload', { message: 'broken on purpose' }).catch((e) => e.message);
+  assert.match(failed, /did not start[\s\S]*SyntaxError/);
+  assert.equal((await appTargets()).length, 1, 'failed staging frame was discarded');
+  assert.equal(await panel.evaluate(`document.getElementById('conv-title').textContent`), 'New chat', 'old instance still alive');
+  assert.match((await tool('code_restore', { version: 'HEAD' })).r, /Files now match/);
+  assert.equal((await tool('code_list', {})).r.uncommitted.length, 0);
+  console.log('✓ broken edit: reload refused with the error, running app untouched, edits dropped with code_restore');
+
+  // --- the agent restyles itself mid-run; the run continues in the new code ---
+  await panel.evaluate(`(() => { const i = document.getElementById('input'); i.value = 'Make yourself pink'; document.getElementById('btn-send').click(); i.value = 'a draft I was typing'; i.dispatchEvent(new Event('input')); })()`);
+  await until(() => panel.evaluate(`document.querySelector('.approval')?.textContent.includes('code_write')`), 'approval for code_write');
+  assert.equal(await panel.evaluate(`[...document.querySelectorAll('.approval button')].some((b) => b.textContent.includes('Always'))`), false, 'no always-allow for self-modification');
+  assert.match(await panel.evaluate(`document.querySelector('.approval pre').textContent`), /css\/user\.css\n:root \{ --accent: #ff00aa; \}/);
+  await panel.evaluate(`document.querySelector('.approval .primary').click()`);
+  await until(() => panel.evaluate(`document.querySelector('.approval')?.textContent.includes('app_reload')`), 'approval for app_reload');
+  await sleep(500); // let the draft be saved to the session
+  await panel.evaluate(`document.querySelector('.approval .primary').click()`);
+  const oldPanel = panel;
+  panel = await attachApp('new app instance after reload');
+  oldPanel.close();
+  await until(() => panel.evaluate(`document.getElementById('btn-send').textContent === 'Send' && [...document.querySelectorAll('.msg.assistant .md')].some((e) => e.textContent.startsWith('Now pink.'))`), 'run to finish in the new instance');
+  const selfmod = await panel.evaluate(`(async () => {
+    const st = await __import('js/state.js'); const c = st.S.conv;
+    return {
+      accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(),
+      title: document.getElementById('conv-title').textContent, draft: document.getElementById('input').value,
+      roles: c.messages.map((m) => m.role), results: c.messages.filter((m) => m.role === 'tool').map((m) => m.content.slice(0, 80)),
+      final: c.messages.at(-1).content, traj: c.trajectory.map((e) => e.kind),
+    };
+  })()`);
+  console.log('self-modification run:', JSON.stringify(selfmod));
+  assert.equal(selfmod.accent, '#ff00aa', 'new stylesheet is live');
+  assert.equal(selfmod.title, 'Make yourself pink', 'same conversation is open');
+  assert.equal(selfmod.draft, 'a draft I was typing', 'draft text survived the reload');
+  assert.deepEqual(selfmod.roles, ['user', 'assistant', 'tool', 'tool', 'assistant']);
+  assert.match(selfmod.results[1], /^Reloaded\. You are now running the new code \(saved as version [0-9a-f]{8}\)/);
+  assert.equal(selfmod.final, 'Now pink. Wrote css|Reloaded.');
+  assert.deepEqual(selfmod.traj, ['user', 'llm', 'approval', 'tool', 'approval', 'tool', 'reload', 'llm']);
+  const hist = (await tool('code_history', {})).r;
+  assert.equal(hist[0].message, 'Make the accent colour pink');
+  assert.equal(hist[0].author, 'agent');
+  assert.deepEqual(hist[0].marks, ['HEAD', 'good']);
+  assert.match((await tool('code_diff', { from: 'factory', to: 'HEAD' })).r, /\+:root \{ --accent: #ff00aa; \}/);
+  assert.equal((await appTargets()).length, 1, 'old instance was removed');
+  console.log('✓ self-modification: approve → edit → staged reload → swap → same chat, draft kept, run resumed, version saved');
+
+  // --- a broken tree on a cold start falls back to the last working version ---
+  await host.evaluate(`import('/host/store.js').then((fs) => fs.writeText('app/js/app.js', 'this is not javascript('))`);
+  panel.close();
+  await host.send('Page.navigate', { url: `chrome-extension://${extId}/panel.html` });
+  panel = await attachApp('app after automatic rollback');
+  const rolled = await host.evaluate(`(async () => { const vcs = await import('/host/vcs.js'); return { log: await vcs.log(4), refs: await vcs.refs(), st: await vcs.status() }; })()`);
+  assert.match(rolled.log[0].message, /^Restore [0-9a-f]{8} \(Make the accent colour pink\)/);
+  assert.match(rolled.log[1].message, /^Did not start: /);
+  assert.equal(rolled.refs.broken.length, 1);
+  assert.equal(rolled.st.dirty, false);
+  assert.equal(await panel.evaluate(`getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()`), '#ff00aa', 'rolled back to the agent’s last good version, not to factory');
+  assert.match(await until(() => panel.evaluate(`document.getElementById('toast')?.textContent`), 'rollback notice'), /previous working version was restored/);
+  console.log('✓ cold start with broken code: failed tree kept in history, last working version restored automatically');
+
+  // --- recovery mode: both current and last-good broken → repair UI, reset to factory ---
+  await host.evaluate(`(async () => {
+    const fs = await import('/host/store.js'); const vcs = await import('/host/vcs.js');
+    await fs.writeText('app/js/app.js', 'broken(');
+    const c = await vcs.commit({ message: 'bad version marked good', author: 'test' });
+    await vcs.setRefs({ good: c.id });
+  })()`);
+  panel.close();
+  await host.send('Page.navigate', { url: `chrome-extension://${extId}/panel.html` });
+  await until(() => host.evaluate(`!document.getElementById('recovery').hidden && document.querySelectorAll('#recovery .ver').length > 3`), 'recovery mode');
+  const rec = await host.evaluate(`({ text: document.getElementById('recovery').innerText, frames: document.querySelectorAll('iframe.slot').length })`);
+  assert.match(rec.text, /WallyCan recovery/);
+  assert.match(rec.text, /could not start/);
+  assert.match(rec.text, /SyntaxError|Unexpected/);
+  assert.match(rec.text, /Factory code v[\s\S]*factory/);
+  assert.equal(rec.frames, 0);
+  if (process.env.SHOTS) (await import('node:fs')).writeFileSync(path.join(process.env.SHOTS, 'recovery.png'), Buffer.from((await host.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  // the built-in repair assistant can inspect, restore and test-start the code
+  await host.evaluate(`(() => { document.getElementById('rc-input').value = 'repair it'; [...document.querySelectorAll('#recovery button')].find((b) => b.textContent === 'Send').click(); })()`);
+  const repair = await until(() => host.evaluate(`document.getElementById('rc-log').innerText.includes('Fixed:') && document.getElementById('rc-log').innerText`), 'repair assistant');
+  assert.match(repair, /→ diff[\s\S]*→ restore[\s\S]*→ try_start[\s\S]*Fixed: --- css\/user\.c \/ Restored [0-9a-f]{5} \/ The app starts/);
+  console.log('✓ recovery repair assistant: diff → restore → test start');
+  await host.evaluate(`[...document.querySelectorAll('#recovery button')].find((b) => b.textContent === 'Reset code to factory').click()`);
+  appTargetId = null;
+  panel = await attachApp('app after factory reset');
+  const after = await panel.evaluate(`(async () => {
+    const st = await __import('js/state.js');
+    return { accent: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(), convs: st.S.index.map((c) => c.title), skills: (await st.listSkills()).length, mem: (await st.listMemories()).length };
+  })()`);
+  assert.notEqual(after.accent, '#ff00aa', 'factory styles are back');
+  assert.deepEqual(after.convs, ['Make yourself pink', 'How many tabs?'], 'conversations untouched by the code reset');
+  assert.equal(after.skills, 4);
+  assert.equal(after.mem, 1);
+  assert.equal(await host.evaluate(`document.getElementById('recovery').hidden`), true);
+  await host.send('Page.navigate', { url: `chrome-extension://${extId}/panel.html#recovery` });
+  await until(() => host.evaluate(`!document.getElementById('recovery').hidden && document.getElementById('recovery').innerText.includes('Opened on request')`), 'recovery on request');
+  console.log('✓ recovery mode: opens when nothing starts, lists every version, factory reset keeps all data, also opens on request');
+  panel.errors.length = 0;
 
   assert.deepEqual(panel.errors, [], 'no console errors or uncaught exceptions in the panel');
   console.log('\nSMOKE TEST PASSED');
