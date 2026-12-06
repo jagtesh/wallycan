@@ -9,6 +9,10 @@ import { exportZip, importZip, downloadBytes, exportName } from './data.js';
 const FS_OPS = new Set(['readBytes', 'writeBytes', 'readText', 'writeText', 'readJSON', 'writeJSON', 'remove', 'list', 'walk', 'exists']);
 const VCS_OPS = new Set(['status', 'diff', 'log', 'restore', 'readFileAt', 'refs']);
 const aborts = new Map();
+// The packaged (immutable) host files the app may read, so the agent can understand the
+// half of itself it cannot change.
+const HOST_FILES = ['manifest.json', 'background.js', 'panel.html', 'app.html', 'app-boot.js', 'runner.html', 'runner.js', 'webmcp-shim.js',
+  'host/boot.js', 'host/bridge.js', 'host/vcs.js', 'host/data.js', 'host/recovery.js', 'host/store.js', 'host/zip.js', 'host/cdp.js', 'host/coderunner.js', 'host/host.css'];
 
 /** sup: { reload(slot, opts), enterRecovery(reason) } supplied by the supervisor. */
 export function makeHandlers(sup) {
@@ -49,6 +53,11 @@ export function makeHandlers(sup) {
     vcs: ({ op, args }) => {
       if (!VCS_OPS.has(op)) throw new Error(`Unknown vcs op ${op}`);
       return vcs[op](...(args || []));
+    },
+    hostSource: async ({ path }) => {
+      if (!path) return { files: HOST_FILES, rpcKinds: Object.keys(makeHandlers(sup)) };
+      if (!HOST_FILES.includes(path)) throw new Error(`No host file ${path}. Files: ${HOST_FILES.join(', ')}`);
+      return (await fetch(chrome.runtime.getURL(path))).text();
     },
     openTab: ({ hash }) => chrome.tabs.create({ url: chrome.runtime.getURL('panel.html') + (hash || '') }),
     reload: ({ message }, slot) => sup.reload(slot, { message }),

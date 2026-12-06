@@ -256,6 +256,32 @@ try {
   assert.equal(data.key, 'sk-secret', 'import keeps existing key when export was redacted');
   console.log('✓ skills, export (redacted / full / with code history), import');
 
+  // --- self-observation tools + rpc payload keys that used to collide with the envelope ---
+  const selfSeen = await panel.evaluate(`(async () => {
+    console.warn('marker-from-app-log');
+    const r = await Promise.race([HOST.rpc('fs', { op: 'exists', args: ['settings.json'], type: 'x', id: 'y', kind: 'z' }), new Promise((res) => setTimeout(() => res('hung'), 3000))]);
+    return { r, hasLogs: typeof HOST.logs };
+  })()`);
+  assert.equal(selfSeen.r, true, 'payload keys named type/id/kind do not swallow the rpc');
+  assert.match((await tool('app_logs', { contains: 'marker' })).r, /warn: marker-from-app-log/);
+  assert.equal((await tool('app_js', { code: `return { tabs: document.querySelectorAll('#tabs [data-view]').length, skills: (await (await __import('js/state.js')).listSkills()).length };` })).r.tabs > 3, true);
+  assert.match(await tool('app_js', { code: 'await sleep(2000)', timeoutMs: 100 }).catch((e) => e.message), /Timed out/);
+  assert.match((await tool('fs_list', {})).r, /settings\.json[\s\S]*skills\//);
+  const seenSettings = (await tool('fs_read', { path: 'settings.json' })).r;
+  assert.ok(seenSettings.includes('[redacted]') && !seenSettings.includes('sk-secret'), 'fs_read redacts keys');
+  assert.match(await tool('fs_read', { path: '../x' }).catch((e) => e.message), /Bad path/);
+  const hostList = (await tool('host_read', {})).r;
+  assert.ok(hostList.files.includes('host/bridge.js') && hostList.rpcKinds.includes('download'));
+  assert.match((await tool('host_read', { path: 'host/zip.js', from: 1, to: 5 })).r, /host\/zip\.js — lines 1-5 of \d+ \(read-only\)/);
+  assert.match(await tool('host_read', { path: 'app/js/app.js' }).catch((e) => e.message), /No host file/);
+  await tool('code_write', { path: 'js/scratch.js', content: 'const a = 1;\nconst b = 2;\nconst c = 3;\n' });
+  assert.match((await tool('code_edit', { path: 'js/scratch.js', edits: [{ old_text: 'a = 1', new_text: 'a = 10' }, { old_text: 'c = 3', new_text: 'c = 30' }] })).r, /2 replacements/);
+  const editErr = await tool('code_edit', { path: 'js/scratch.js', edits: [{ old_text: 'b = 2', new_text: 'b = 20' }, { old_text: 'const c = 3;', new_text: 'x' }] }).catch((e) => e.message);
+  assert.match(editErr, /edit 2 of 2 \(nothing was written\): old_text was not found[\s\S]*3\tconst c = 30;/);
+  assert.match((await tool('code_read', { path: 'js/scratch.js' })).r, /a = 10;[\s\S]*b = 2;[\s\S]*c = 30;/);
+  await tool('code_delete', { path: 'js/scratch.js' });
+  console.log('✓ self-observation: app_logs, app_js, fs_list/fs_read (keys redacted), host_read, multi-edit with helpful errors, rpc envelope');
+
   // --- memory ---
   assert.match((await tool('memory_write', { name: 'Tab Prefs', type: 'feedback', description: 'How to tidy tabs', content: 'Never close pinned tabs.\n**Why:** they hold work sessions.' })).r, /Saved memory "tab-prefs"/);
   assert.match((await tool('memory_write', { name: 'tab-prefs', type: 'feedback', description: 'How to tidy tabs', content: 'Never close pinned tabs. Group by project.' })).r, /Updated/);
@@ -488,6 +514,25 @@ try {
   await host.send('Page.navigate', { url: `chrome-extension://${extId}/panel.html#recovery` });
   await until(() => host.evaluate(`!document.getElementById('recovery').hidden && document.getElementById('recovery').innerText.includes('Opened on request')`), 'recovery on request');
   console.log('✓ recovery mode: opens when nothing starts, lists every version, factory reset keeps all data, also opens on request');
+
+  // --- factory update over a known local version fast-forwards; over unknown local changes it does not ---
+  const ff = await host.evaluate(`(async () => {
+    const vcs = await import('/host/vcs.js'); const fs = await import('/host/store.js'); const boot = await import('/host/boot.js');
+    const old = await vcs.commit({ message: 'older factory', author: 'upstream', tree: { 'index.html': (await vcs.worktree())['index.html'] }, moveHead: false });
+    await fs.writeText('app/js/local-extra.js', '// local');
+    const local = await vcs.commit({ message: 'local change', author: 'agent' });
+    await vcs.setRefs({ upstream: old.id, good: local.id });
+    const kept = await boot.ensureInstalled({ supersedes: [] });
+    const keptFile = await fs.exists('app/js/local-extra.js');
+    await vcs.setRefs({ upstream: old.id, updateAvailable: null });
+    const moved = await boot.ensureInstalled({ supersedes: [local.id] });
+    const r = await vcs.refs();
+    return { kept, keptFile, moved, gone: !(await fs.exists('app/js/local-extra.js')), goodKept: r.good === local.id, headIsUpstream: r.HEAD === r.upstream, dirty: (await vcs.status()).dirty, msg: (await vcs.log(1))[0].message };
+  })()`);
+  assert.ok(ff.kept.updateAvailable && ff.keptFile, 'unknown local changes are kept, update only recorded');
+  assert.ok(ff.moved.updated && ff.gone && ff.goodKept && ff.headIsUpstream && !ff.dirty, JSON.stringify(ff));
+  assert.match(ff.msg, /includes local version/);
+  console.log('✓ factory update: recorded beside unknown local changes, fast-forwarded over a listed local version');
   panel.errors.length = 0;
 
   assert.deepEqual(panel.errors, [], 'no console errors or uncaught exceptions in the panel');

@@ -219,7 +219,57 @@ function sandboxResult(r) {
   return v + logs;
 }
 
-const SANDBOX_API = `Available in scope: \`chrome\` (every extension API method, called as async functions, e.g. \`await chrome.tabs.query({})\`, \`await chrome.tabGroups.update(id, {title})\`, \`await chrome.bookmarks.search(q)\`; callbacks/event listeners are not supported; read a constant with a zero-arg call such as \`await chrome.runtime.id()\`), \`pageEval(tabId, code)\` (run an async function body inside a page, returns its JSON value; tabId null = active tab), \`cdp(tabId, method, params)\`, \`activeTab()\`, \`xfetch(url, opts)\` → {ok,status,headers,text} (cross-origin fetch with the extension's host access), \`sleep(ms)\`, \`console.log\` (captured), \`args\`.`;
+const SANDBOX_API = `Available in scope: \`chrome\` (every extension API method, called as async functions, e.g. \`await chrome.tabs.query({})\`, \`await chrome.tabGroups.update(id, {title})\`, \`await chrome.bookmarks.search(q)\`; callbacks/event listeners are not supported; read a constant with a zero-arg call such as \`await chrome.runtime.id()\`), \`pageEval(tabId, code)\` (run an async function body inside a page, returns its JSON value; tabId null = active tab), \`cdp(tabId, method, params)\`, \`activeTab()\`, \`xfetch(url, opts)\` → {ok,status,headers,text} (cross-origin fetch with the extension's host access), \`sleep(ms)\`, \`console.log\` (captured), \`args\`. Nothing else: this code runs in a separate sandbox, not inside your app, so your tools (browser_js, code_read, …) are not functions here, and your app's modules, DOM and stored files are out of reach. Use app_js for your own interface and fs_read for your stored files.`;
+
+/** Where old_text nearly matches, for a useful "not found" error. */
+function nearestLines(text, old) {
+  const want = old.split('\n').map((l) => l.trim()).find((l) => l.length > 3);
+  if (!want) return '';
+  const lines = text.split('\n');
+  let at = lines.findIndex((l) => l.trim() === want);
+  if (at < 0) {
+    // Otherwise the line sharing the longest prefix with it (at least half of it).
+    let best = Math.max(6, Math.floor(want.length / 2)) - 1;
+    lines.forEach((l, i) => {
+      const t = l.trim();
+      let n = 0;
+      while (n < t.length && n < want.length && t[n] === want[n]) n++;
+      if (n > best) { best = n; at = i; }
+    });
+  }
+  if (at < 0) return ' Nothing similar to its first line exists in the file now; code_read it again.';
+  const a = Math.max(0, at - 2);
+  const b = Math.min(lines.length, at + old.split('\n').length + 2);
+  return ` The file may have changed since you read it. The closest lines now are:\n${lines.slice(a, b).map((l, i) => `${a + i + 1}\t${l}`).join('\n')}`;
+}
+
+function applyEdit(text, { old_text, new_text }, label) {
+  if (typeof old_text !== 'string' || typeof new_text !== 'string' || !old_text) throw new Error(`${label}: old_text and new_text are required`);
+  const n = text.split(old_text).length - 1;
+  if (n === 0) throw new Error(`${label}: old_text was not found.${nearestLines(text, old_text)}`);
+  if (n > 1) throw new Error(`${label}: old_text occurs ${n} times; include more surrounding lines so it is unique`);
+  return text.replace(old_text, () => new_text);
+}
+
+/** Data path under the storage root, for the read-only fs tools. */
+function dataPath(path) {
+  const p = String(path || '').replace(/^\/+|\/+$/g, '');
+  if (p.split('/').includes('..')) throw new Error(`Bad path ${path}`);
+  return p;
+}
+
+const SECRET_KEY = /^(apiKey|api_key|authorization|token|secret|password|extraHeaders|headers)$/i;
+function redactSecrets(v) {
+  if (Array.isArray(v)) return v.map(redactSecrets);
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, SECRET_KEY.test(k) && x ? '[redacted]' : redactSecrets(x)]));
+  return v;
+}
+
+function plainValue(v) {
+  if (v === undefined) return 'undefined';
+  if (v instanceof Element) return v.outerHTML.slice(0, 2000);
+  try { return JSON.parse(JSON.stringify(v)); } catch { return String(v); }
+}
 
 function codePath(path) {
   const p = String(path || '').replace(/^\/+/, '').replace(/^app\//, '');
@@ -567,15 +617,18 @@ export const TOOLS = [
   },
   {
     name: 'code_edit', risk: 'self', group: 'self',
-    description: 'Change one of your own code files by replacing an exact piece of text (it must occur exactly once; include surrounding lines to make it unique). Changes take effect only after app_reload.',
-    parameters: obj({ path: { type: 'string' }, old_text: { type: 'string' }, new_text: { type: 'string' } }, ['path', 'old_text', 'new_text']),
-    async run({ path, old_text, new_text }) {
-      const t = await fs.readText(codePath(path));
+    description: 'Change one of your own code files by replacing exact pieces of text. Either one replacement (old_text, new_text) or several at once in `edits`, applied in order; if any one fails, nothing is written. Each old_text must occur exactly once at the moment it is applied (include surrounding lines to make it unique). Changes take effect only after app_reload.',
+    parameters: obj({
+      path: { type: 'string' }, old_text: { type: 'string' }, new_text: { type: 'string' },
+      edits: { type: 'array', description: 'Several replacements in one call, instead of old_text/new_text.', items: obj({ old_text: { type: 'string' }, new_text: { type: 'string' } }, ['old_text', 'new_text']) },
+    }, ['path']),
+    async run({ path, old_text, new_text, edits }) {
+      let t = await fs.readText(codePath(path));
       if (t == null) throw new Error(`No file ${path}`);
-      const n = t.split(old_text).length - 1;
-      if (n !== 1) throw new Error(`old_text occurs ${n} times in ${path}; it must occur exactly once`);
-      await fs.writeText(codePath(path), t.replace(old_text, () => new_text));
-      return `Edited ${path}. Not live until app_reload.`;
+      const list = Array.isArray(edits) && edits.length ? edits : [{ old_text, new_text }];
+      list.forEach((e, i) => { t = applyEdit(t, e || {}, list.length > 1 ? `${path}, edit ${i + 1} of ${list.length} (nothing was written)` : path); });
+      await fs.writeText(codePath(path), t);
+      return `Edited ${path}${list.length > 1 ? ` (${list.length} replacements)` : ''}. Not live until app_reload.`;
     },
   },
   {
@@ -612,6 +665,71 @@ export const TOOLS = [
     async run({ version }) {
       const r = await rpc('vcs', { op: 'restore', args: [version, 'agent'] });
       return `Files now match ${r.restored.slice(0, 8)}. Call app_reload to run them.`;
+    },
+  },
+  {
+    name: 'app_js', risk: 'code', group: 'self',
+    description: 'Run JavaScript inside your own running app (the side panel interface you live in), to test or inspect yourself: read your DOM (`document`), click your own buttons (`document.querySelector(...).click()`), call your own modules (`const st = await __import(\'js/state.js\')`), or call the host (`await HOST.rpc(kind, payload)`). `code` is the body of an async function; `return` a JSON-serializable value. Use this instead of opening the panel in a tab or clicking by screenshot coordinates. It runs with the live app state: do not trigger anything destructive (delete, reset, import) as a test.',
+    parameters: obj({ code: { type: 'string' }, timeoutMs: { type: 'integer', description: 'Default 30000.' } }, ['code']),
+    async run({ code, timeoutMs }) {
+      const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+      const fn = new AsyncFunction('sleep', code);
+      const value = await Promise.race([
+        fn(sleep),
+        sleep(timeoutMs || 30000).then(() => { throw new Error(`Timed out after ${timeoutMs || 30000} ms`); }),
+      ]);
+      return plainValue(value);
+    },
+  },
+  {
+    name: 'app_logs', risk: 'read', group: 'self',
+    description: 'Read your own app\'s console output and uncaught errors (newest last). Check this after app_reload and whenever something in your interface silently does nothing. The buffer starts empty after each reload.',
+    parameters: obj({ limit: { type: 'integer', description: 'Most recent entries to return. Default 60.' }, level: { type: 'string', description: 'Only this level: log, info, warn, error, debug or uncaught.' }, contains: { type: 'string', description: 'Only entries containing this text.' } }),
+    async run({ limit, level, contains }) {
+      if (!globalThis.HOST?.logs) return 'Not available: the extension needs to be reloaded in chrome://extensions to pick up the newer host.';
+      let rows = globalThis.HOST.logs();
+      if (level) rows = rows.filter((r) => r.level === level);
+      if (contains) rows = rows.filter((r) => r.text.includes(contains));
+      rows = rows.slice(-(limit || 60));
+      return rows.length ? rows.map((r) => `${new Date(r.t).toISOString().slice(11, 23)} ${r.level}: ${r.text}`).join('\n') : '(no matching log entries)';
+    },
+  },
+  {
+    name: 'fs_list', risk: 'read', group: 'self',
+    description: 'List your stored files (the private file system that holds settings.json, session.json, conversations/, index/, skills/, memory/, widgets/, cache/, app/ and vcs/). Give a directory, or nothing for the top level.',
+    parameters: obj({ path: { type: 'string', description: 'Directory, e.g. conversations. Default: top level.' } }),
+    async run({ path }) {
+      const dir = dataPath(path);
+      const rows = await fs.list(dir);
+      if (!rows.length) return `(nothing at ${dir || 'the top level'})`;
+      return rows.sort((a, b) => a.name.localeCompare(b.name)).map((r) => (r.kind === 'directory' ? `${r.name}/` : r.name)).join('\n');
+    },
+  },
+  {
+    name: 'fs_read', risk: 'read', group: 'self',
+    description: 'Read one of your stored files as text (see fs_list), e.g. a debug file you wrote, a saved widget or session.json. Read-only; API keys are redacted. For your code prefer code_read, for conversations conversation_read.',
+    parameters: obj({ path: { type: 'string' }, offset: { type: 'integer', description: 'Character offset to start at. Default 0.' }, max: { type: 'integer', description: 'Maximum characters. Default 8000.' } }, ['path']),
+    async run({ path, offset, max }) {
+      const p = dataPath(path);
+      let t = await fs.readText(p);
+      if (t == null) throw new Error(`No file ${p}. Use fs_list to see what exists.`);
+      if (p.endsWith('.json')) { try { t = JSON.stringify(redactSecrets(JSON.parse(t)), null, 1); } catch {} }
+      const a = Math.max(0, offset || 0);
+      const n = Math.min(max || 8000, 40000);
+      return `${p}: characters ${a}-${Math.min(t.length, a + n)} of ${t.length}\n${t.slice(a, a + n)}`;
+    },
+  },
+  {
+    name: 'host_read', risk: 'read', group: 'self',
+    description: 'Read the fixed part of yourself that you cannot change: the extension host (loader, storage, versions, recovery, the bridge that answers HOST.rpc, the browser_js sandbox). Call with no path for the file list and the rpc kinds the host answers; with a path (e.g. host/bridge.js) for the source with line numbers. If the host has a bug, work around it in your app code and tell the user: only they can change host files.',
+    parameters: obj({ path: { type: 'string' }, from: { type: 'integer' }, to: { type: 'integer' } }),
+    async run({ path, from, to }) {
+      const r = await rpc('hostSource', { path: path || '' });
+      if (!path) return r;
+      const lines = String(r).split('\n');
+      const a = Math.max(1, from || 1);
+      const b = Math.min(lines.length, to || a + 399);
+      return `${path} — lines ${a}-${b} of ${lines.length} (read-only)\n${lines.slice(a - 1, b).map((l, i) => `${a + i}\t${l}`).join('\n')}`;
     },
   },
   {

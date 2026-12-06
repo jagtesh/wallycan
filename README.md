@@ -45,7 +45,9 @@ Styles: `app/css/user.css` is loaded after `app.css`; the agent is told to put r
 
 **Extension updates.** If the packaged `app/` changes and the local copy was never modified, it is replaced. If it was modified, the local code is kept and the new factory code is recorded beside it (`upstream`); the agent can diff and merge it on request.
 
-**Developing.** After editing files under `app/`, run `node scripts/files.mjs` (regenerates `app/files.json`) and reload the extension. If your installed copy has self-modifications, your disk edits arrive as "update available" rather than replacing them; use recovery → "Reset code to factory" to take them.
+**Developing.** After editing files under `app/`, run `node scripts/files.mjs` (regenerates `app/files.json`) and reload the extension. If your installed copy has self-modifications, your disk edits arrive as "update available" rather than replacing them; use recovery → "Reset code to factory" to take them. The exception: if the installed version's commit id is listed in `host/supersedes.json` (meaning the packaged `app/` was built from that version, e.g. from an export), the host moves straight to the packaged code.
+
+**Self-observation.** The agent can see itself with `app_logs` (console and uncaught errors of the app frame), `app_js` (run code in its own interface), `fs_list` / `fs_read` (its stored files, API keys redacted) and `host_read` (the immutable host source and the rpc kinds it answers).
 
 **Things to know.**
 - The sandbox is a way to run mutable code, not a security boundary: the app has the same access to the browser as before. Self-modifying tools always ask, show the change, and have no "always allow".

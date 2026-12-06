@@ -14,7 +14,9 @@
   const rpc = (kind, payload = {}, transfer) => new Promise((resolve, reject) => {
     const id = ++seq;
     pending.set(id, { resolve, reject });
-    post({ type: 'rpc', id, kind, ...payload }, transfer);
+    // The payload is nested, never spread: a payload key named type/id/kind must not
+    // overwrite the envelope (that made rpc('download', {type}) vanish without an error).
+    post({ type: 'rpc', id, kind, payload }, transfer);
   });
 
   // chrome.* as async calls forwarded to the host: await chrome.tabs.query({})
@@ -26,7 +28,28 @@
     apply(_, __, args) { return rpc('chrome', { path, args }); },
   });
 
-  const fail = (type) => (e) => post({ type, error: String(e?.error?.stack || e?.reason?.stack || e?.reason || e?.message || e) });
+  // Console output and uncaught errors of this frame, kept so the agent can read them
+  // (HOST.logs()). Installed here, before any app code runs, so the app cannot lose it.
+  const logs = [];
+  const record = (level, parts) => {
+    const text = parts.map((v) => {
+      if (typeof v === 'string') return v;
+      if (v instanceof Error) return v.stack || String(v);
+      try { return JSON.stringify(v); } catch { return String(v); }
+    }).join(' ');
+    logs.push({ t: Date.now(), level, text: text.length > 4000 ? `${text.slice(0, 4000)}…` : text });
+    if (logs.length > 400) logs.splice(0, logs.length - 400);
+  };
+  for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
+    const orig = console[level].bind(console);
+    console[level] = (...a) => { try { record(level, a); } catch {} orig(...a); };
+  }
+
+  const fail = (type) => (e) => {
+    const error = String(e?.error?.stack || e?.reason?.stack || e?.reason || e?.message || e);
+    record('uncaught', [error]);
+    post({ type, error });
+  };
   addEventListener('error', fail('error'));
   addEventListener('unhandledrejection', fail('error'));
 
@@ -34,6 +57,8 @@
     try {
       globalThis.HOST = {
         rpc, info,
+        /** [{ t, level, text }] console output and uncaught errors of this instance, oldest first. */
+        logs: () => logs.slice(),
         /** Tell the host the app started. Until this is called the host treats the boot as failed. */
         ready: () => post({ type: 'ready' }),
         /** cb({ reload }) once the host has put this instance on screen. */

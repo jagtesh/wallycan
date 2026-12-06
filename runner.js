@@ -8,7 +8,7 @@ function rpc(kind, payload) {
   return new Promise((resolve, reject) => {
     const id = ++seq;
     pending.set(id, { resolve, reject });
-    parent.postMessage({ wc: 1, type: 'rpc', id, kind, ...payload }, '*');
+    parent.postMessage({ wc: 1, type: 'rpc', id, kind, payload }, '*');
   });
 }
 

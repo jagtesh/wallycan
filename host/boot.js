@@ -25,7 +25,7 @@ async function factoryFiles() {
   })));
 }
 
-export async function ensureInstalled() {
+export async function ensureInstalled({ supersedes } = {}) {
   const version = chrome.runtime.getManifest().version;
   const tree = await vcs.treeFromFiles((await factoryFiles()).filter((f) => f.path !== 'files.json'));
   const r = await vcs.refs();
@@ -44,6 +44,16 @@ export async function ensureInstalled() {
     await vcs.checkoutTree(tree);
     const { id } = await vcs.commit({ message: `Factory code v${version}`, author: 'upstream', tree });
     await vcs.setRefs({ upstream: id, good: id, updateAvailable: null });
+    return { updated: true };
+  }
+  // The installed code is a local version this factory code was built from (listed in
+  // host/supersedes.json), so nothing local would be lost: move straight to it. `good`
+  // stays where it was, so a failed start still falls back to the previous code.
+  supersedes ||= await fetch(chrome.runtime.getURL('host/supersedes.json')).then((x) => x.json()).catch(() => []);
+  if (!st.dirty && supersedes.includes(r.HEAD)) {
+    await vcs.checkoutTree(tree);
+    const { id } = await vcs.commit({ message: `Factory code v${version} (includes local version ${r.HEAD.slice(0, 8)})`, author: 'upstream', tree });
+    await vcs.setRefs({ upstream: id, updateAvailable: null });
     return { updated: true };
   }
   // The app has local changes: keep them, and record the new factory code beside them.
@@ -145,7 +155,7 @@ addEventListener('message', async (ev) => {
   try {
     const h = handlers[m.kind];
     if (!h) throw new Error(`Unknown host call ${m.kind}`);
-    let value = await h(m, slot);
+    let value = await h(m.payload ?? m, slot);
     let transfer = [];
     if (value && value.__transfer) { transfer = value.__transfer; value = value.value; }
     else { try { structuredClone(value); } catch { value = JSON.parse(JSON.stringify(value ?? null)); } }

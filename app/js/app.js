@@ -319,7 +319,7 @@ function approve({ name, args, tool }) {
   return new Promise((resolve) => {
     const answer = (a) => { pendingApproval?.el.remove(); pendingApproval = null; resolve(a); };
     let { code, ...rest } = args || {};
-    if (name === 'code_edit') { code = `${rest.path}\n${String(rest.old_text).split('\n').map((l) => `- ${l}`).join('\n')}\n${String(rest.new_text).split('\n').map((l) => `+ ${l}`).join('\n')}`; rest = {}; }
+    if (name === 'code_edit') { const eds = Array.isArray(rest.edits) && rest.edits.length ? rest.edits : [rest]; code = `${rest.path}\n${eds.map((e) => `${String(e?.old_text ?? '').split('\n').map((l) => `- ${l}`).join('\n')}\n${String(e?.new_text ?? '').split('\n').map((l) => `+ ${l}`).join('\n')}`).join('\n@@\n')}`; rest = {}; }
     if (name === 'code_write') { code = `${rest.path}\n${rest.content}`; rest = {}; }
     const el = h('div', { class: 'approval' },
       h('div', { class: 'ahead' }, 'Allow ', h('b', null, name), '?'),

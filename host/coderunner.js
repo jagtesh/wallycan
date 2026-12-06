@@ -76,7 +76,7 @@ addEventListener('message', async (ev) => {
   try {
     const h = handlers[m.kind];
     if (!h) throw new Error(`Unknown bridge call ${m.kind}`);
-    let value = await h(m);
+    let value = await h(m.payload ?? m);
     try { structuredClone(value); } catch { value = JSON.parse(JSON.stringify(value ?? null)); }
     reply({ ok: true, value });
   } catch (e) {
