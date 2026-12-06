@@ -60,25 +60,98 @@ Now: ${new Date().toString()}
 Active tab: ${tabLine}${s.customInstructions?.trim() ? `\n\n# User instructions\n${s.customInstructions.trim()}` : ''}`;
 }
 
-/** Stored conversation → messages for the API (private _fields dropped, old images and bulk trimmed). */
-export function prepareMessages(messages, { maxContextChars = 300000 } = {}) {
+// ---------- context ----------
+// A long run would otherwise resend every old tool result and every script the model wrote
+// on each step. Compaction slims everything before a cutoff: bulky tool results and long
+// tool-call arguments are cut down, while what was said stays. The cutoff only moves when
+// the transcript outgrows the budget, and then in one jump, so the prefix sent to the model
+// stays byte-identical between jumps and provider / local prompt caches keep working.
+const SLIM_RESULT = 700;   // tool results before the cutoff are cut to about this many chars
+const SLIM_ARG = 400;      // string values inside old tool-call arguments
+const KEEP_TAIL = 0.4;     // share of the budget kept untouched after a compaction
+
+const sizeOf = (m) => (typeof m.content === 'string' ? m.content.length : Array.isArray(m.content) ? 1500 * m.content.length : 0)
+  + (m.tool_calls || []).reduce((n, t) => n + (t.function?.arguments?.length || 0), 0);
+
+function slimText(t, max, note) {
+  if (typeof t !== 'string' || t.length <= max + 200) return t;
+  const head = Math.round(max * 0.7);
+  return `${t.slice(0, head)}\n[…${t.length - max} characters ${note}…]\n${t.slice(-(max - head))}`;
+}
+
+function slimArgs(json) {
+  if (!json || json.length <= SLIM_ARG + 200) return json;
+  try {
+    const walk = (v) => (typeof v === 'string' ? slimText(v, SLIM_ARG, 'of this old tool call trimmed to save context')
+      : Array.isArray(v) ? v.map(walk)
+        : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v);
+    return JSON.stringify(walk(JSON.parse(json)));
+  } catch { return json; }
+}
+
+const slimSize = (m) => (m.role === 'tool' ? Math.min(sizeOf(m), SLIM_RESULT + 200)
+  : m.role === 'assistant' ? Math.min(sizeOf(m), (m.content?.length || 0) + (SLIM_ARG + 250) * (m.tool_calls?.length || 0)) : Math.min(sizeOf(m), typeof m.content === 'string' ? Infinity : 60));
+
+/**
+ * Advance the conversation's two cutoffs if it has outgrown the budget, and return them
+ * (indexes into messages): before `cut` messages are slimmed; before `drop` they are left
+ * out altogether (only once even the slimmed history is too large).
+ */
+export function compactionCutoff(messages, budget, state) {
+  const len = messages.length;
+  let cut = Math.min(Math.max(0, state?.compactBefore || 0), len);
+  let drop = Math.min(Math.max(0, state?.dropBefore || 0), cut);
+  const total = messages.reduce((n, m, i) => n + (i < drop ? 0 : i < cut ? slimSize(m) : sizeOf(m)), 0);
+  if (total > budget) {
+    let tail = 0;
+    let i = len;
+    while (i > cut && (len - i < 8 || tail + sizeOf(messages[i - 1]) <= budget * KEEP_TAIL)) tail += sizeOf(messages[--i]);
+    cut = Math.max(cut, i);
+    // If the slimmed history is itself large, forget its oldest part, down to a quarter of the budget.
+    let slim = 0;
+    for (let k = drop; k < cut; k++) slim += slimSize(messages[k]);
+    if (slim > budget * 0.5) {
+      while (drop < cut && slim > budget * 0.25) slim -= slimSize(messages[drop++]);
+      while (drop < cut && messages[drop].role === 'tool') drop++; // never start on an orphaned tool result
+    }
+    if (state) { state.compactBefore = cut; state.dropBefore = drop; }
+  }
+  return { cut, drop };
+}
+
+/**
+ * Stored conversation → messages for the API (private _fields dropped, old images and bulk trimmed).
+ * `state` is the conversation; its compactBefore is read and advanced.
+ */
+export function prepareMessages(messages, { maxContextChars = 300000 } = {}, state = null) {
+  const { cut, drop } = compactionCutoff(messages, maxContextChars, state);
   const out = [];
-  for (const m of messages) {
-    if (m._error && !m.content && !m.tool_calls) continue;
+  if (drop > 0) {
+    // The first request stays, so the model still knows what the conversation set out to do.
+    if (messages[0].role === 'user' && typeof messages[0].content === 'string') out.push({ role: 'user', content: messages[0].content });
+    out.push({ role: 'user', content: `[${drop} earlier messages of this conversation were removed to save context. conversation_read can show them again.]` });
+  }
+  messages.forEach((m, idx) => {
+    if (idx < drop) return;
+    const old = idx < cut;
+    if (m._error && !m.content && !m.tool_calls) return;
     if (m.role === 'assistant') {
       const c = { role: 'assistant', content: m.content || (m.tool_calls?.length ? null : '') };
       if (m.tool_calls?.length) {
-        c.tool_calls = m.tool_calls.map((t) => ({ id: t.id, type: 'function', function: { name: t.function.name, arguments: t.function.arguments || '{}' } }));
+        c.tool_calls = m.tool_calls.map((t) => ({ id: t.id, type: 'function', function: { name: t.function.name, arguments: (old ? slimArgs(t.function.arguments) : t.function.arguments) || '{}' } }));
       }
-      if (m.reasoning_details) c.reasoning_details = m.reasoning_details;
+      if (m.reasoning_details && !old) c.reasoning_details = m.reasoning_details;
       out.push(c);
     } else if (m.role === 'tool') {
       // Widget tool results carry the full html for the UI to render; the model only gets a stub.
-      out.push({ role: 'tool', tool_call_id: m.tool_call_id, content: m._widget ? `Widget "${m.title}" shown to the user.` : m.content });
+      const content = m._widget ? `Widget "${m.title}" shown to the user.` : m.content;
+      out.push({ role: 'tool', tool_call_id: m.tool_call_id, content: old ? slimText(content, SLIM_RESULT, 'of this old tool result trimmed to save context; run the tool again if you need it') : content });
+    } else if (old && Array.isArray(m.content) && m.content.some((p) => p.type === 'image_url')) {
+      out.push({ role: m.role, content: '[An earlier screenshot was here; removed to save context.]' });
     } else {
       out.push({ role: m.role, content: m.content });
     }
-  }
+  });
   // Every tool call needs a result (a run can be cut short by a crash or a closed panel).
   for (let i = 0; i < out.length; i++) {
     if (!out[i].tool_calls) continue;
@@ -88,8 +161,7 @@ export function prepareMessages(messages, { maxContextChars = 300000 } = {}) {
     const missing = out[i].tool_calls.filter((c) => !have.has(c.id));
     out.splice(j, 0, ...missing.map((c) => ({ role: 'tool', tool_call_id: c.id, content: 'Not run: the run was interrupted.' })));
   }
-  // Keep only the most recent images. Any stored widget html is dropped so it never reaches the model.
-  for (let i = 0; i < out.length; i++) if (out[i]._widget) delete out[i].html;
+  // Keep only the most recent images.
   let images = 0;
   for (let i = out.length - 1; i >= 0; i--) {
     const m = out[i];
@@ -98,7 +170,7 @@ export function prepareMessages(messages, { maxContextChars = 300000 } = {}) {
       out[i] = { role: m.role, content: '[An earlier screenshot was here; removed to save context.]' };
     }
   }
-  // Trim the oldest bulky tool results when the transcript gets too large.
+  // Last resort, if a few huge recent results alone exceed the budget.
   const size = (m) => (typeof m.content === 'string' ? m.content.length : 0);
   let total = out.reduce((n, m) => n + size(m), 0);
   for (let i = 0; i < out.length - 6 && total > maxContextChars; i++) {
@@ -197,7 +269,7 @@ export class AgentRun {
         try {
           result = await chat({
             provider, model, signal, tools: specs,
-            messages: [system, ...prepareMessages(conv.messages, s)],
+            messages: [system, ...prepareMessages(conv.messages, s, conv)],
             onDelta: (m) => { Object.assign(live, m); this.ui.onUpdate(live); },
           });
         } catch (e) {

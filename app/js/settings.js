@@ -129,7 +129,7 @@ export function renderSettings(view, { onChange }) {
     if (!f) return;
     try {
       const c = await importAll(new Uint8Array(await f.arrayBuffer()));
-      toast(`Imported ${c.conversations} conversations, ${c.skills} skills, ${c.memories} memories${c.settings ? ', settings' : ''}`);
+      toast(`Imported ${c.conversations} conversations, ${c.skills} skills, ${c.memories} memories${c.widgets ? `, ${c.widgets} widgets` : ''}${c.settings ? ', settings' : ''}`);
       await syncWebMcpShim().catch(() => {});
       onChange(); again();
     } catch (e) { toast(`Import failed: ${e.message}`, 'error'); }
@@ -167,6 +167,7 @@ export function renderSettings(view, { onChange }) {
       h('label', null, 'Custom instructions', bind(s, 'customInstructions', h('textarea', { rows: 3, placeholder: 'Anything the agent should always know or do.' }))),
       h('div', { class: 'grid2' },
         h('label', null, 'Max steps per run', bind(s, 'maxSteps', h('input', { type: 'number', min: 1, max: 500 }), { number: true })),
+        h('label', { title: 'When a conversation grows past this many characters (roughly 3–4 per token), older tool output and scripts are cut down. What was said is kept.' }, 'Compact context above (characters)', bind(s, 'maxContextChars', h('input', { type: 'number', min: 20000, step: 10000 }), { number: true })),
         h('label', null, 'Max tool output (chars)', bind(s, 'maxToolChars', h('input', { type: 'number', min: 1000, step: 1000 }), { number: true }))),
       h('label', { class: 'check' }, bind(s, 'memory', h('input', { type: 'checkbox' })), 'Long-term memory: the agent remembers durable facts across chats (view and edit them in the Memory tab)'),
       h('label', { class: 'check' }, bind(s, 'vision', h('input', { type: 'checkbox' })), 'Send screenshots to the model (needs a vision model)'),

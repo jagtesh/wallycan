@@ -20,5 +20,6 @@
   "js/store.js",
   "js/tools.js",
   "js/widgetgallery.js",
+  "js/widgetprobe.js",
   "js/widgets.js"
 ]

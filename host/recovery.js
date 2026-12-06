@@ -73,7 +73,8 @@ export async function showRecovery(root, ctx) {
           if (!input.files[0]) return;
           try {
             const c = await importZip(new Uint8Array(await input.files[0].arrayBuffer()), { includeCode: true });
-            say(`Restored ${c.conversations} conversations, ${c.skills} skills, ${c.memories} memories, ${c.code} code files.`);
+            if (c.code && (await vcs.status()).dirty) await vcs.commit({ message: `Code restored from backup ${input.files[0].name}`.slice(0, 120), author: 'user' });
+            say(`Restored ${c.conversations} conversations, ${c.skills} skills, ${c.memories} memories, ${c.widgets} widgets, ${c.code} code files.`);
             await paintVersions();
           } catch (err) { say(`Failed: ${err.message}`); }
         };

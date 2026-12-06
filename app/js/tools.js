@@ -10,6 +10,7 @@ import {
   searchConversations, conversationTranscript,
 } from './state.js';
 import { listWidgets, getWidget, saveWidget, deleteWidget } from './widgets.js';
+import { inspectWidget } from './widgetprobe.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const tabOf = async (args) => (args.tabId != null ? Number(args.tabId) : activeTabId());
@@ -562,6 +563,39 @@ export const TOOLS = [
       if (!old && html == null) throw new Error(`No widget named ${name}, and no html given.`);
       const rec = await saveWidget({ name, title: title ?? old?.title, description: description ?? old?.description, html: html ?? old?.html });
       return `Saved widget "${rec.name}" (${rec.html.length} chars).`;
+    },
+  },
+  {
+    name: 'widget_inspect', risk: 'read', group: 'widgets',
+    description: 'Test-run a widget out of the user\'s sight and see what it actually does, before or after showing it: its console output and uncaught errors, the page text, a picture of its largest <canvas> (you can look at it), and optionally the result of `code` run inside the widget (body of an async function with the widget\'s own globals, e.g. to compile a shader, read game state or call its functions). Give a saved widget `name` or the `html` itself. Use this instead of building test harnesses in browser_js. Only canvases can be pictured; for plain DOM widgets rely on text, logs and `code`.',
+    parameters: obj({
+      name: { type: 'string', description: 'A saved widget (from widget_list).' },
+      html: { type: 'string', description: 'Or the widget HTML to test.' },
+      code: { type: 'string', description: 'Optional code to run inside the widget after it has started; return a JSON-serializable value.' },
+      waitMs: { type: 'integer', description: 'How long to let the widget run before looking. Default 1500, max 10000.' },
+      picture: { type: 'boolean', description: 'Attach the canvas picture. Default true.' },
+    }),
+    async run({ name, html, code, waitMs, picture }, ctx) {
+      if (!html) {
+        if (!name) throw new Error('Give a widget name or html.');
+        html = (await getWidget(name))?.html;
+        if (!html) throw new Error(`No widget named ${name}.`);
+      }
+      const r = await inspectWidget({ html, code, waitMs: waitMs ?? 1500 });
+      const look = r.look || {};
+      const image = look.image;
+      delete look.image;
+      let pictureNote = look.canvases?.length ? 'not requested' : 'no canvas in this widget';
+      if (image && picture !== false) {
+        const img = await shrinkImage(image, 800);
+        pictureNote = ctx.attachImage?.(img.url) ? `canvas ${look.canvases[0]} follows in the next message` : 'vision is disabled in settings, so it cannot be shown';
+      }
+      return {
+        errors: r.logs.filter((l) => l.level === 'uncaught' || l.level === 'error').map((l) => l.text),
+        console: r.logs.filter((l) => l.level !== 'uncaught' && l.level !== 'error').slice(-40).map((l) => `${l.level}: ${l.text}`),
+        ...(code ? (r.resultError ? { codeError: r.resultError } : { codeResult: r.result }) : {}),
+        page: look, picture: pictureNote,
+      };
     },
   },
   {

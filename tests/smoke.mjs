@@ -280,6 +280,14 @@ try {
   assert.match(editErr, /edit 2 of 2 \(nothing was written\): old_text was not found[\s\S]*3\tconst c = 30;/);
   assert.match((await tool('code_read', { path: 'js/scratch.js' })).r, /a = 10;[\s\S]*b = 2;[\s\S]*c = 30;/);
   await tool('code_delete', { path: 'js/scratch.js' });
+  const wi = await tool('widget_inspect', { waitMs: 400, code: 'return { score: window.score, w: document.querySelector("canvas").width };', html: `<!doctype html><html><head><title>Probe me</title></head><body><p>hello widget</p><canvas width="120" height="80"></canvas><script>
+    window.score = 7; const g = document.querySelector('canvas').getContext('2d'); g.fillStyle = 'red'; g.fillRect(0, 0, 120, 80);
+    console.log('widget started'); setTimeout(() => { throw new Error('boom in widget'); }, 50);</script></body></html>` });
+  assert.deepEqual(wi.r.codeResult, { score: 7, w: 120 });
+  assert.ok(wi.r.errors.some((e) => e.includes('boom in widget')), JSON.stringify(wi.r));
+  assert.ok(wi.r.console.includes('log: widget started') && wi.r.page.text.includes('hello widget') && wi.r.page.canvases[0] === '120x80');
+  assert.ok(wi.images.length === 1 && /follows in the next message/.test(wi.r.picture), 'canvas picture attached');
+  assert.match((await tool('widget_inspect', { waitMs: 100, html: '<p>x</p>', code: 'while(false){}; throw new Error("bad code")' })).r.codeError, /bad code/);
   console.log('✓ self-observation: app_logs, app_js, fs_list/fs_read (keys redacted), host_read, multi-edit with helpful errors, rpc envelope');
 
   // --- memory ---

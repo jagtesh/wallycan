@@ -29,7 +29,7 @@ export async function exportZip({ includeSecrets = false, includeCode = true } =
   return createZip(files);
 }
 
-const DATA = /^(settings\.json|session\.json|conversations\/[\w.-]+\.json|skills\/[\w.-]+\.json|memory\/[\w.-]+\.md)$/;
+const DATA = /^(settings\.json|session\.json|conversations\/[\w.-]+\.json|skills\/[\w.-]+\.json|memory\/[\w.-]+\.md|widgets\/[\w.-]+\.json)$/;
 const CODE = /^(app\/[\w./-]+|vcs\/refs\.json|vcs\/objects\/[0-9a-f]{2}\/[0-9a-f]+)$/;
 
 /**
@@ -37,7 +37,7 @@ const CODE = /^(app\/[\w./-]+|vcs\/refs\.json|vcs\/objects\/[0-9a-f]{2}\/[0-9a-f
  * is set, which only recovery mode does: a zip is otherwise never allowed to replace code.
  */
 export async function importZip(u8, { includeCode = false } = {}) {
-  const counts = { conversations: 0, skills: 0, memories: 0, settings: 0, code: 0, skipped: 0 };
+  const counts = { conversations: 0, skills: 0, memories: 0, widgets: 0, settings: 0, code: 0, skipped: 0 };
   for (const f of await readZip(u8)) {
     if (f.path.includes('..')) { counts.skipped++; continue; }
     if (includeCode && CODE.test(f.path)) { await fs.writeBytes(f.path, f.data); counts.code++; continue; }
@@ -59,7 +59,7 @@ export async function importZip(u8, { includeCode = false } = {}) {
       counts.settings++;
     } else {
       await fs.writeBytes(f.path, f.data);
-      counts[f.path.startsWith('skills/') ? 'skills' : f.path.startsWith('memory/') ? 'memories' : 'conversations']++;
+      counts[f.path.startsWith('skills/') ? 'skills' : f.path.startsWith('memory/') ? 'memories' : f.path.startsWith('widgets/') ? 'widgets' : 'conversations']++;
     }
   }
   await fs.remove('index/conversations.json'); // rebuilt on next load

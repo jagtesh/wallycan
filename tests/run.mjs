@@ -81,7 +81,7 @@ const { prepareMessages } = await import('../app/js/agent.js');
     img(1), img(2), img(3),
     { role: 'assistant', content: '', _error: 'boom' },
     { role: 'assistant', content: 'done' },
-    ...Array.from({ length: 6 }, () => ({ role: 'user', content: 'pad' })),
+    ...Array.from({ length: 2 }, () => ({ role: 'user', content: 'pad' })),
   ];
   const out = prepareMessages(msgs, { maxContextChars: 1000 });
   assert.equal(out.length, msgs.length - 1, 'error-only message dropped');
@@ -101,5 +101,42 @@ const { prepareMessages } = await import('../app/js/agent.js');
   ]);
   assert.deepEqual(cut.map((m) => m.role), ['user', 'assistant', 'tool', 'tool', 'user']);
   assert.equal(cut[3].tool_call_id, 'b');
+}
+// compaction: the cutoff jumps once, then the prefix stays byte-identical until the next jump
+{
+  const { compactionCutoff } = await import('../app/js/agent.js');
+  const conv = { messages: [{ role: 'user', content: 'start' }] };
+  const step = (i) => {
+    conv.messages.push({ role: 'assistant', content: `thinking ${i}`, tool_calls: [{ id: `c${i}`, type: 'function', function: { name: 'browser_js', arguments: JSON.stringify({ code: `// ${i}\n${'x = 1;\n'.repeat(300)}` }) } }] });
+    conv.messages.push({ role: 'tool', tool_call_id: `c${i}`, content: `result ${i} ${'r'.repeat(3000)} end${i}` });
+  };
+  const budget = 120000;
+  const sent = [];
+  for (let i = 0; i < 120; i++) { step(i); { const msgs = prepareMessages(conv.messages, { maxContextChars: budget }, conv); sent.push({ cut: conv.compactBefore || 0, drop: conv.dropBefore || 0, msgs }); } }
+  const chars = (ms) => ms.reduce((n, m) => n + (m.content?.length || 0) + (m.tool_calls || []).reduce((k, t) => k + t.function.arguments.length, 0), 0);
+  assert.ok(conv.compactBefore > 0, 'compaction happened');
+  assert.ok(Math.max(...sent.map((s) => chars(s.msgs))) < budget * 1.2, 'stays near the budget');
+  const key = (s) => `${s.cut}/${s.drop}`;
+  const jumps = sent.filter((s, i) => i && key(s) !== key(sent[i - 1])).length;
+  assert.ok(jumps >= 2 && jumps < 24, `cutoffs move rarely (${jumps} times in 120 steps)`);
+  // between jumps, everything previously sent is an exact prefix of what is sent next
+  let stable = 0;
+  for (let i = 1; i < sent.length; i++) {
+    if (key(sent[i]) !== key(sent[i - 1])) continue;
+    assert.equal(JSON.stringify(sent[i].msgs.slice(0, sent[i - 1].msgs.length)), JSON.stringify(sent[i - 1].msgs), 'prefix unchanged between compactions');
+    stable++;
+  }
+  assert.ok(stable > 90, `${stable} stable steps`);
+  const last = sent.at(-1).msgs;
+  assert.ok(conv.dropBefore > 0, 'the oldest slimmed history was dropped');
+  assert.equal(last[0].content, 'start', 'the first request is kept');
+  assert.match(last[1].content, /earlier messages of this conversation were removed/);
+  assert.equal(last[2].role, 'assistant');
+  const oldCall = last[2].tool_calls[0].function.arguments;
+  assert.ok(oldCall.length < 800 && JSON.parse(oldCall).code.includes('trimmed to save context'), 'old tool-call arguments are slimmed and still valid JSON');
+  assert.ok(last[3].content.length < 1000 && /^result \d+ r/.test(last[3].content) && /end\d+$/.test(last[3].content), 'old results keep head and tail');
+  assert.match(last[2].content, /^thinking \d+$/, 'what was said is kept');
+  assert.ok(last.at(-1).content.length > 3000, 'recent results are untouched');
+  assert.equal(compactionCutoff(conv.messages.slice(0, 5), budget, { compactBefore: 99 }).cut, 5, 'cutoff is clamped when messages were removed');
 }
 console.log('all tests passed');
