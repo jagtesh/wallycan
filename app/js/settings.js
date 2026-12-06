@@ -5,6 +5,7 @@ import { fetchModels } from './providers.js';
 import { rpc, info } from './host.js';
 import { TOOLS, DEFAULT_MODE, toolMode } from './tools.js';
 import { listServerTools } from './mcp.js';
+import { FONT_OPTIONS, applyFont } from './fonts.js';
 
 const SHIM_ID = 'wallycan-webmcp';
 
@@ -119,7 +120,8 @@ export function renderSettings(view, { onChange }) {
   storageEstimate().then((e) => { if (e.usage != null) usage.textContent = `${fmtBytes(e.usage)} used locally`; });
   const doExport = async () => {
     try {
-      await exportAll({ includeSecrets: includeSecrets.checked, includeCode: includeCode.checked });
+      const r = await exportAll({ includeSecrets: includeSecrets.checked, includeCode: includeCode.checked });
+      toast(`Downloaded ${r.name}`);
     } catch (e) { toast(`Export failed: ${e.message}`, 'error'); }
   };
   const doImport = async () => {
@@ -136,13 +138,26 @@ export function renderSettings(view, { onChange }) {
   const codeInfo = h('div', { class: 'small' });
   rpc('vcs', { op: 'log', args: [5] }).then(async (log) => {
     const st = await rpc('vcs', { op: 'status' });
+    // Raw replaceChildren (unlike h()) turns false/null into text nodes, so drop the falsy notices first.
     codeInfo.replaceChildren(
-      st.dirty && h('p', { class: 'notice' }, `${st.changes.length} file(s) edited but not yet activated.`),
-      info.updateAvailable && h('p', { class: 'notice' }, 'A newer factory version is available. Ask the agent to merge it, or reset to factory in recovery mode.'),
+      ...[
+        st.dirty && h('p', { class: 'notice' }, `${(st.changes || []).length} file(s) edited but not yet activated.`),
+        info.updateAvailable && h('p', { class: 'notice' }, 'A newer factory version is available. Ask the agent to merge it, or reset to factory in recovery mode.'),
+      ].filter(Boolean),
       ...log.map((c) => h('div', { class: 'verrow' }, h('code', null, c.short), ` ${c.message} `, h('span', { class: 'muted' }, `· ${c.author} · ${new Date(c.time).toLocaleString()}`))));
   }).catch(() => {});
 
+  // ---- appearance ----
+  const fontSelect = h('select', null, FONT_OPTIONS.map((f) => h('option', { value: f.key }, f.label)));
+  fontSelect.value = FONT_OPTIONS.some((f) => f.key === s.font) ? s.font : 'default';
+  fontSelect.addEventListener('change', () => applyFont(fontSelect.value));
+
   view.replaceChildren(h('div', { class: 'page settings' },
+    section('Appearance',
+      h('label', null, 'Conversation font',
+        fontSelect,
+        h('span', { class: 'small muted' }, 'Font used for the chat and trajectory views. Switch and look at an open conversation to compare. Codes and other monospace text keep their own font.'))),
+
     section('Providers',
       s.providers.map(providerCard),
       h('button', { onclick: addProvider }, '+ Add OpenAI-compatible server'),

@@ -63,6 +63,19 @@ export function pickFile(accept) {
   });
 }
 
+/** Downscale an image File/Blob to a data URL (max 1568px on the long edge, JPEG-ish quality). */
+export async function fileToDataURL(file, max = 1568) {
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const w = Math.max(1, Math.round(bmp.width * scale));
+  const hgt = Math.max(1, Math.round(bmp.height * scale));
+  const c = document.createElement('canvas');
+  c.width = w; c.height = hgt;
+  c.getContext('2d').drawImage(bmp, 0, 0, w, hgt);
+  bmp.close?.();
+  return c.toDataURL('image/jpeg', 0.85);
+}
+
 let toastTimer;
 export function toast(text, kind = '') {
   let el = document.getElementById('toast');

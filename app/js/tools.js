@@ -9,6 +9,7 @@ import {
   listMemories, getMemory, saveMemory, deleteMemory, MEMORY_TYPES,
   searchConversations, conversationTranscript,
 } from './state.js';
+import { listWidgets, getWidget, saveWidget, deleteWidget } from './widgets.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const tabOf = async (args) => (args.tabId != null ? Number(args.tabId) : activeTabId());
@@ -465,6 +466,62 @@ export const TOOLS = [
       if (!await getMemory(name)) throw new Error(`No memory named ${name}`);
       await deleteMemory(name);
       return `Deleted memory ${name}.`;
+    },
+  },
+  {
+    name: 'widget_show', risk: 'act', group: 'display',
+    description: 'Show a custom interactive widget in the chat: a self-contained HTML/CSS/JS block the user can play with, right inside the conversation (games, visualisations, tools). Pass the FULL document (or fragment) as one HTML string; it runs in a sandboxed iframe with scripts allowed but no access to the browser, the network or this app. Keep it to ~150KB. Input works as on a normal page: mouse/touch events arrive natively, and keyboard events reach the widget even when it has no focus (the host forwards every key and re-dispatches it inside the frame as a real KeyboardEvent), so just addEventListener("keydown") — no postMessage code. Chrome freezes the frame while it is scrolled fully out of view, so drive animation with requestAnimationFrame, treat a long frame gap as a pause, and never start a game moving before the first input. Pass `save` with a kebab-case name to also save it for reuse (then widget_list/get/update/delete manage it).',
+    parameters: obj({
+      title: { type: 'string', description: 'Short name shown on the widget card, e.g. "Snake".' },
+      html: { type: 'string', description: 'Complete HTML document with inline <style> and <script>. No external resources.' },
+      save: { type: 'object', description: 'Also save the widget for reuse: { name (kebab-case, required), description (one line) }.', properties: { name: { type: 'string' }, description: { type: 'string' } } },
+    }, ['title', 'html']),
+    async run({ title, html, save }) {
+      html = String(html);
+      if (html.length > 160000) throw new Error(`Widget HTML is ${html.length} chars; keep it under ~160000.`);
+      let saved = null;
+      if (save?.name) { await saveWidget({ name: save.name, description: save.description, title, html }); saved = save.name; }
+      return { _widget: true, title: String(title || 'Widget').slice(0, 80), html, _saved: saved };
+    },
+  },
+  {
+    name: 'widget_list', risk: 'read', group: 'widgets',
+    description: 'List saved widgets (name, title, one-line description, size, last updated). Saved widgets live in OPFS under widgets/, one JSON file each.',
+    parameters: obj({}),
+    async run() { return (await listWidgets()).map(({ name, title, description, htmlChars, updatedAt }) => ({ name, title, description, htmlChars, updatedAt: updatedAt ? new Date(updatedAt).toISOString() : null })); },
+  },
+  {
+    name: 'widget_get', risk: 'read', group: 'widgets',
+    description: 'Read one saved widget in full (the record: name, title, description, html, updatedAt). Use with widget_update to modify, or widget_show to re-display it.',
+    parameters: obj({ name: { type: 'string', description: 'Kebab-case widget name (from widget_list).' } }, ['name']),
+    async run({ name }) { return await getWidget(name) || `No widget named ${name}.`; },
+  },
+  {
+    name: 'widget_update', risk: 'act', group: 'widgets',
+    description: 'Create or replace a saved widget without displaying it (e.g. to fix a saved one, or save a variant). Pass only the fields to keep/change — omitted fields are kept from the existing widget; `html` replaces it wholesale.',
+    parameters: obj({
+      name: { type: 'string', description: 'Kebab-case widget name.' },
+      title: { type: 'string' },
+      description: { type: 'string' },
+      html: { type: 'string', description: 'The full new HTML. No external resources.' },
+    }, ['name']),
+    async run({ name, title, description, html }) {
+      const old = await getWidget(name);
+      if (html != null) html = String(html);
+      if (html && html.length > 160000) throw new Error(`Widget HTML is ${html.length} chars; keep it under ~160000.`);
+      if (!old && html == null) throw new Error(`No widget named ${name}, and no html given.`);
+      const rec = await saveWidget({ name, title: title ?? old?.title, description: description ?? old?.description, html: html ?? old?.html });
+      return `Saved widget "${rec.name}" (${rec.html.length} chars).`;
+    },
+  },
+  {
+    name: 'widget_delete', risk: 'act', group: 'widgets',
+    description: 'Delete a saved widget (only affects the saved copy under widgets/, not any already shown in conversations).',
+    parameters: obj({ name: { type: 'string' } }, ['name']),
+    async run({ name }) {
+      if (!await getWidget(name)) throw new Error(`No widget named ${name}.`);
+      await deleteWidget(name);
+      return `Deleted widget ${name}.`;
     },
   },
   {

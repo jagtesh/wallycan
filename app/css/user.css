@@ -1,2 +1,62 @@
 /* Custom styles. Loaded after app.css, so rules here win. The agent puts restyling here
    rather than editing app.css, which keeps factory updates easy to merge. */
+
+/* ---- Font switcher (Settings → Appearance) ----
+   app.css declares the base font as a shorthand that hard-codes the family, so we split it into
+   variables here. js/fonts.js sets --conv-font on the root when a non-default is picked, and
+   app.js adds .font-scope to <body> on the chat and trajectory views — so the header, tabs and
+   composer keep the interface font. Monospace elements (.mono, pre, code, .tname) declare their
+   own family and are therefore unaffected. */
+:root {
+  --ui-font: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono-font: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+body { font-family: var(--ui-font); }
+body.font-scope, body.font-scope #conv-title, body.font-scope #input { font-family: var(--conv-font, var(--ui-font)); }
+.mono, pre, code { font-family: var(--mono-font); }
+
+/* ---- Embedded widgets (widget_show tool) ---- */
+.widget {
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--panel); overflow: hidden; margin: 6px 0;
+}
+.widget-bar {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--sunk);
+}
+.widget-ico { color: var(--accent); font-size: 14px; }
+.widget-title { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.widget-frame { background: #fff; color-scheme: light; }
+.widget-src { display: none; margin: 0; border-radius: 0; max-height: 320px; border-top: 1px solid var(--line); }
+.widget.open .widget-src { display: block; }
+
+/* ---- Widgets gallery (Widgets tab) ----
+   Lists every saved widget; opening one puts it on a stage in the same .widget card the chat uses,
+   so the frame styles above apply unchanged. */
+.wg-grid { display: flex; flex-direction: column; }
+.wg-card { margin: 6px 0; }
+.wg-card-title { font-weight: 600; }
+.wg-card-desc { margin-top: 3px; }
+.wg-meta { display: flex; align-items: baseline; gap: 8px; margin-top: 7px; }
+.wg-meta .mono { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wg-meta .push { flex: none; }
+.wg-head { margin-top: 0; }
+.wg-title { margin: 10px 0 2px; font-size: 15px; }
+.wg-desc { margin: 0 0 8px; }
+.wg-stage { margin-top: 10px; }
+.wg-foot { margin-top: 10px; }
+
+/* ---- Drag & drop / pasted image attachments ---- */
+body.dragging::after {
+  content: 'Drop images to attach'; position: fixed; inset: 8px; z-index: 50;
+  display: flex; align-items: center; justify-content: center;
+  border: 2px dashed var(--accent); border-radius: var(--radius);
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  color: var(--accent); font-weight: 600; pointer-events: none;
+}
+.attach-row { display: flex; gap: 6px; flex-wrap: wrap; padding: 6px 10px 0; }
+.attach img {
+  width: 52px; height: 52px; object-fit: cover; border-radius: 8px;
+  border: 1px solid var(--line); cursor: pointer; display: block;
+}
+.attach img:hover { border-color: var(--bad); }
