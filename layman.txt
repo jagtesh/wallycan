@@ -1,0 +1,77 @@
+WHAT IS WALLYCAN?
+
+WallyCan is an AI assistant that lives in a panel at the side of your Chrome
+browser. You type what you want in plain English, and it does the work in the
+browser for you: opening pages, clicking, filling in forms, reading what is on
+screen, and reporting back.
+
+Think of it as a helper sitting next to you who can use your browser while you
+watch.
+
+
+WHAT CAN IT DO?
+
+- Do things on websites for you. "Find the cheapest flight on this page", "fill
+  in this form with my details", "collect the prices from these five tabs".
+
+- Remember things. It keeps notes about you and your preferences, so you don't
+  have to repeat yourself in every conversation.
+
+- Learn routines. When it works out how to do a task, it can save the steps as
+  a "skill" and reuse them next time instead of starting from scratch.
+
+- Look back. It can search your earlier conversations with it.
+
+- Build small tools. It can make little on-screen gadgets ("widgets"), such as
+  a chart or a calculator, and keep them for later.
+
+- Change itself. This is the unusual part: you can ask it to add a feature or
+  change how it looks, and it rewrites its own program to do so.
+
+
+WHERE DOES THE "BRAIN" COME FROM?
+
+WallyCan is not an AI itself. It is the body: the hands and eyes in the
+browser. The thinking is done by an AI model that you choose and connect:
+
+- one running on your own computer (private, free, but usually less clever), or
+- one from an online service (cleverer, but you pay per use and your requests
+  travel over the internet to that service).
+
+You can switch between models at any time.
+
+
+WHERE IS MY DATA?
+
+Everything WallyCan stores (conversations, notes, skills, settings) is kept
+inside your own browser on your own computer. Nothing is stored on a WallyCan
+server, because there isn't one. The only thing that leaves your computer is
+what gets sent to the AI model, and only if you chose an online one.
+
+You can download all of it as a single file at any time, as a backup or to move
+it to another computer.
+
+
+WHAT IF IT BREAKS ITSELF?
+
+Because it can rewrite its own program, it could make a mistake that stops it
+working. Three safeguards deal with that:
+
+1. A fixed core that it cannot touch. This part starts the app and can always
+   repair it.
+
+2. A history of every change. Every version of the program is saved, like
+   "undo" that goes all the way back. Any earlier version can be restored with
+   one click.
+
+3. Recovery mode. If the app fails to start, or whenever you ask for it, a
+   plain repair screen appears with buttons for "go back to the last version
+   that worked" and "reset to the original". Your conversations and notes are
+   not affected by any of this; only the program is rolled back.
+
+
+IN ONE SENTENCE
+
+WallyCan is a private, do-it-for-me assistant for your web browser that
+remembers, learns routines, can improve its own program on request, and can
+always be put back the way it was.
