@@ -99,7 +99,7 @@ pre.result { border-left: 3px solid var(--line); }
 /* composer */
 #composer { flex: none; border-top: 1px solid var(--line); background: var(--panel); padding: 8px; }
 #input { border-radius: 10px; resize: none; max-height: 180px; display: block; }
-#composer .row { flex-wrap: nowrap; }
+.paused .typing i, .paused .tool.run .dot { animation-play-state: paused; }
 button.model { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; }
 
 /* drawer + overlays */
@@ -179,3 +179,13 @@ h3.group .muted { text-transform: none; font-weight: 400; }
 #tabs { overflow-x: auto; }
 .drawer-panel .bar strong { flex: 1; padding-left: 6px; }
 .verrow { padding: 3px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.md blockquote { margin: 8px 0; padding: 2px 10px; border-left: 3px solid var(--accent); background: var(--sunk); }
+.md .table-scroll { overflow-x: auto; margin: 8px 0; }
+.md table { width: 100%; border-collapse: collapse; font-size: .95em; }
+.md th, .md td { border: 1px solid var(--line); padding: 5px 8px; vertical-align: top; min-width: 5em; overflow-wrap: break-word; }
+.md th { background: var(--sunk); }
+#composer .row { flex-wrap: wrap; }
+#composer .model { flex-basis: 80px; }
+#pending { color: var(--muted); font-size: 12px; max-height: 84px; overflow: auto; }
+#pending button, .retry { background: none; border: 0; color: var(--accent); padding: 2px 4px; text-decoration: underline; }

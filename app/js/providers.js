@@ -84,8 +84,9 @@ function mergeReasoningDetails(list, incoming) {
  * Stream one assistant turn. onDelta(msg) fires as the message grows.
  * Resolves to { message, usage, finish }.
  */
-export async function chat({ provider, model, messages, tools, signal, onDelta }) {
+export async function chat({ provider, model, messages, tools, signal, onDelta, checkpoint, maxTokens }) {
   const body = { model, messages, stream: true, stream_options: { include_usage: true } };
+  if (maxTokens) body.max_tokens = maxTokens;
   if (tools?.length) { body.tools = tools; body.tool_choice = 'auto'; }
   const post = () => hostFetch(`${baseUrl(provider)}/chat/completions`, {
     method: 'POST', headers: headers(provider, true), body: JSON.stringify(body), signal,
@@ -130,26 +131,35 @@ export async function chat({ provider, model, messages, tools, signal, onDelta }
   };
 
   if ((res.headers.get('content-type') || '').includes('application/json')) {
-    absorb(await res.json());
+    const json = await res.json();
+    await checkpoint?.();
+    absorb(json);
   } else {
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-    let buf = '';
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += value;
-      let i;
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i).trim();
-        buf = buf.slice(i + 1);
-        if (!line.startsWith('data:')) continue;
-        const data = line.slice(5).trim();
-        if (!data || data === '[DONE]') continue;
-        let j;
-        try { j = JSON.parse(data); } catch { continue; }
-        absorb(j);
+    let buf = '', ended = false;
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        await checkpoint?.();
+        buf += done ? '\n' : value;
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i).trim();
+          buf = buf.slice(i + 1);
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (!data) continue;
+          if (data === '[DONE]') { ended = true; break; }
+          let j;
+          try { j = JSON.parse(data); } catch { throw new Error('Invalid response stream. Retry the request.'); }
+          absorb(j);
+        }
+        if (done || ended) break;
       }
+    } finally {
+      reader.cancel().catch(() => {});
     }
+    if (!ended && !finish) throw new Error('The response stream ended early. Retry the request.');
   }
 
   if (msg.tool_calls) {
@@ -157,5 +167,6 @@ export async function chat({ provider, model, messages, tools, signal, onDelta }
     msg.tool_calls.forEach((c, i) => { if (!c.id) c.id = `call_${Date.now().toString(36)}_${i}`; });
     if (!msg.tool_calls.length) delete msg.tool_calls;
   }
+  if (!msg.content && !msg.tool_calls?.length && !msg._reasoning) throw new Error('The model returned no response.');
   return { message: msg, usage, finish };
 }

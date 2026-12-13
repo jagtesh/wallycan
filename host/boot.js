@@ -36,14 +36,22 @@ export async function ensureInstalled({ supersedes } = {}) {
     return { installed: true };
   }
   const upstreamTree = r.upstream ? await vcs.treeOf(r.upstream) : {};
-  if (!vcs.diffTrees(upstreamTree, tree).length) return {};
+  const samePackage = !vcs.diffTrees(upstreamTree, tree).length;
+  if (samePackage && !r.updateAvailable) return {};
   // The packaged code changed (extension update).
   const st = await vcs.status();
-  const pristine = !st.dirty && r.HEAD === r.upstream;
+  // A factory restore creates a new commit even though its files match exactly.
+  const pristine = !st.dirty && (r.HEAD === r.upstream ||
+    (r.upstream && !vcs.diffTrees(await vcs.treeOf(r.HEAD), upstreamTree).length));
+  if (samePackage) {
+    if (pristine) await vcs.setRefs({ updateAvailable: null });
+    return {};
+  }
   if (pristine) {
     await vcs.checkoutTree(tree);
     const { id } = await vcs.commit({ message: `Factory code v${version}`, author: 'upstream', tree });
-    await vcs.setRefs({ upstream: id, good: id, updateAvailable: null });
+    // Keep the last working release until start() verifies the new one.
+    await vcs.setRefs({ upstream: id, updateAvailable: null });
     return { updated: true };
   }
   // The installed code is a local version this factory code was built from (listed in
@@ -78,7 +86,7 @@ async function launch() {
   frame.className = 'slot';
   frame.hidden = true;
   frame.src = chrome.runtime.getURL('app.html');
-  const slot = { frame, errors: [], state: 'loading' };
+  const slot = { frame, errors: [], state: 'loading', update: r.updateAvailable };
   slots.add(slot);
   const ready = new Promise((resolve, reject) => {
     slot.resolve = resolve;
@@ -111,6 +119,9 @@ function activate(slot, extra = {}) {
   slot.frame.hidden = false;
   $('splash').hidden = true;
   $('recovery').hidden = true;
+  $('update').hidden = !slot.update;
+  $('update').open = false;
+  $('update-version').textContent = 'v' + chrome.runtime.getManifest().version;
   if (old && old !== slot) destroy(old);
   slot.frame.contentWindow.postMessage({ wc: 2, type: 'activate', ...extra }, '*');
   slot.frame.focus();
@@ -133,10 +144,34 @@ const supervisor = {
   enterRecovery(reason, error) {
     for (const s of [...slots]) destroy(s);
     active = null;
+    $('update').hidden = true;
     $('splash').hidden = true;
     $('recovery').hidden = false;
     showRecovery($('recovery'), { reason, error, tryBoot, start });
   },
+};
+
+// Lives in the packaged host so even an older customized app can offer the update.
+$('keep-local').onclick = () => { $('update').hidden = true; };
+$('use-update').onclick = async () => {
+  const target = active?.update;
+  if (!target) return;
+  $('use-update').disabled = true;
+  try {
+    const r = await vcs.refs();
+    if (r.upstream !== target || r.updateAvailable !== target) return location.reload();
+    for (const slot of [...slots]) destroy(slot);
+    active = null;
+    $('update').hidden = true;
+    $('splash').hidden = false;
+    if ((await vcs.status()).dirty) await vcs.commit({ message: 'Saved before update', author: 'user' });
+    await vcs.restore(target, 'user');
+    await start();
+  } catch (e) {
+    supervisor.enterRecovery('Could not apply the update.', e.message);
+  } finally {
+    $('use-update').disabled = false;
+  }
 };
 
 const handlers = makeHandlers(supervisor);

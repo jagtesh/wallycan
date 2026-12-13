@@ -203,6 +203,7 @@ export function renderSettings(view, { onChange }) {
       h('div', { class: 'row' },
         h('button', { class: 'danger', onclick: async () => {
           if (!confirm('Delete every conversation? Skills, memory and settings are kept.')) return;
+          if (S.runs.size) return toast('Stop running chats before deleting all conversations.', 'error');
           await deleteAllConvs();
           toast('Conversations deleted');
           again();

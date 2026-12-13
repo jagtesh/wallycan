@@ -8,6 +8,14 @@
 </head>
 <body>
   <div id="splash">Starting WallyCan…</div>
+  <details id="update" hidden>
+    <summary>Using local code · <span id="update-version"></span> available</summary>
+    <p>Updating restarts the panel and stops any running chats. Your current code will be saved in version history. Saved chats, settings and skills stay in place.</p>
+    <div class="row">
+      <button id="use-update" class="primary">Use update</button>
+      <button id="keep-local">Keep local code</button>
+    </div>
+  </details>
   <div id="stage"></div>
   <div id="recovery" hidden></div>
   <script type="module" src="host/boot.js"></script>

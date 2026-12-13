@@ -18,9 +18,13 @@
 <main id="view"></main>
 
 <footer id="composer">
+  <div id="pending" aria-live="polite"></div>
   <textarea id="input" rows="1" placeholder="Ask WallyCan to do something in your browser…"></textarea>
   <div class="row">
     <button id="btn-model" class="model" title="Choose model"></button>
+    <button id="btn-steer" hidden title="Redirect before the next action">Steer</button>
+    <button id="btn-queue" hidden title="Send after the current turn">Queue</button>
+    <button id="btn-pause" hidden>Pause</button>
     <button id="btn-send" class="primary">Send</button>
   </div>
 </footer>

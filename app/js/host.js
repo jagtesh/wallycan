@@ -32,9 +32,37 @@ export async function hostFetch(url, opts = {}) {
   return new Response(noBody ? null : r.body, { status: r.status, statusText: r.statusText, headers: r.headers });
 }
 
+const sandboxIds = new WeakMap();
+export function pauseSandbox(signal, paused) {
+  const abortId = sandboxIds.get(signal);
+  if (abortId) rpc('pauseRun', { abortId, paused }).catch(() => {});
+}
+
 /** Run model-written code in the host's code runner. Resolves to { ok, value, error, logs }. */
-export function runInSandbox(code, args, { timeoutMs = 60000, signal } = {}) {
-  return withAbort(signal, (abortId) => rpc('run', { code, args, timeoutMs, abortId }));
+export function runInSandbox(code, args, { timeoutMs = 60000, signal, onBrowser } = {}) {
+  return withAbort(signal, (abortId) => {
+    if (signal) sandboxIds.set(signal, abortId);
+    const channel = onBrowser && new MessageChannel();
+    if (channel) {
+      // Keep parallel script calls in order so they share one working group
+      // and cannot overwrite each other's approval prompts.
+      let pending = Promise.resolve();
+      const handle = async ({ id, kind, payload }) => {
+        if (sandboxIds.get(signal) !== abortId) return;
+        try {
+          signal.throwIfAborted();
+          const value = await onBrowser(kind, payload);
+          channel.port1.postMessage({ id, value });
+        } catch (e) { channel.port1.postMessage({ id, error: e.message }); }
+      };
+      channel.port1.onmessage = ({ data }) => { pending = pending.then(() => handle(data)); };
+    }
+    const port = channel?.port2;
+    return rpc('run', { code, args, timeoutMs, abortId, port }, port ? [port] : []).finally(() => {
+      channel?.port1.close();
+      sandboxIds.delete(signal);
+    });
+  });
 }
 
 export const activeTabId = () => rpc('activeTab');

@@ -19,37 +19,94 @@ export function h(tag, props, ...kids) {
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
 export const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ESC[c]);
 
-/** Markdown → HTML. Input is escaped first; only http(s) links become anchors. */
-export function md(src) {
-  const blocks = [];
-  src = String(src || '').replace(/```[^\n`]*\n?([\s\S]*?)(?:```|$)/g, (_, code) => {
-    blocks.push(`<pre><code>${esc(code.replace(/\n$/, ''))}</code></pre>`);
-    return `\n\u0000${blocks.length - 1}\u0000\n`;
-  });
-  const inline = (s) => esc(s)
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+// Keep code and link destinations out of the emphasis parser.
+function inline(text) {
+  const tokens = [];
+  const token = (html) => '\0' + (tokens.push(html) - 1) + '\0';
+  const s = text.replace(/\x00/g, '').replace(/`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+    (_, code, label, url) => token(code ? '<code>' + esc(code) + '</code>'
+      : '<a href="' + esc(url) + '" target="_blank" rel="noreferrer noopener">' + esc(label) + '</a>'));
+  return esc(s).replace(/\*\*([^*]+)\*\*|(?<![\p{L}\p{N}_])__([^_]+)__(?![\p{L}\p{N}_])/gu, '<b>$1$2</b>')
     .replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, '$1<i>$2</i>')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer noopener">$1</a>');
+    .replace(/(?<![\p{L}\p{N}_])_([^_\s][^_]*?)_(?![\p{L}\p{N}_])/gu, '<i>$1</i>')
+    .replace(/~~([^~]+)~~/g, '<del>$1</del>')
+    .replace(/\0(\d+)\0/g, (_, i) => tokens[i]);
+}
 
+function cells(line) {
+  const parts = line.trim().split(/(?<!\\)\|/);
+  if (!parts[0]) parts.shift();
+  if (!parts.at(-1)) parts.pop();
+  return parts.map((s) => s.trim().replace(/\\\|/g, '|'));
+}
+
+const startsBlock = (s) => /^ {0,3}(?:>|#{1,6}\s|[`~]{3,}|(?:[-+*•]|\d+[.)])\s|(?:-{3,}|\*{3,}|_{3,})\s*$)/.test(s);
+
+export function md(src, depth = 0) {
+  const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
   const out = [];
   let list = null;
   let para = [];
-  const flushPara = () => { if (para.length) { out.push(`<p>${para.join('<br>')}</p>`); para = []; } };
-  const flushList = () => { if (list) { out.push(`</${list}>`); list = null; } };
-  for (const line of src.split('\n')) {
-    let m;
-    if ((m = line.match(/^\u0000(\d+)\u0000$/))) { flushPara(); flushList(); out.push(blocks[+m[1]]); }
-    else if ((m = line.match(/^(#{1,4})\s+(.*)$/))) { flushPara(); flushList(); out.push(`<h${m[1].length + 2}>${inline(m[2])}</h${m[1].length + 2}>`); }
-    else if ((m = line.match(/^\s*([-*•]|\d+[.)])\s+(.*)$/))) {
-      flushPara();
-      const kind = /\d/.test(m[1]) ? 'ol' : 'ul';
-      if (list !== kind) { flushList(); out.push(`<${kind}>`); list = kind; }
-      out.push(`<li>${inline(m[2])}</li>`);
-    } else if (!line.trim()) { flushPara(); flushList(); }
-    else { flushList(); para.push(inline(line)); }
+  function flush(kind = null) {
+    if (para.length) { out.push('<p>' + para.join('<br>') + '</p>'); para = []; }
+    if (list !== kind) {
+      if (list) out.push('</' + list + '>');
+      if (kind) out.push('<' + kind + '>');
+      list = kind;
+    }
   }
-  flushPara(); flushList();
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    let m;
+    if ((m = line.match(/^ {0,3}(`{3,}|~{3,})/))) {
+      flush();
+      const start = i + 1;
+      const end = new RegExp('^ {0,3}' + m[1][0] + '{' + m[1].length + ',}\\s*$');
+      while (++i < lines.length && !end.test(lines[i])) {}
+      out.push('<pre><code>' + esc(lines.slice(start, i).join('\n')) + '</code></pre>');
+      continue;
+    }
+    if (depth < 12 && /^ {0,3}>/.test(line)) {
+      flush();
+      const quote = [];
+      while (i < lines.length) {
+        const next = lines[i];
+        if (/^ {0,3}>/.test(next)) quote.push(next.replace(/^ {0,3}> ?/, ''));
+        else if (next.trim() && quote.at(-1)?.trim() && !startsBlock(next) && !startsBlock(quote.at(-1))) quote.push(next);
+        else break;
+        i++;
+      }
+      i--;
+      out.push('<blockquote>' + md(quote.join('\n'), depth + 1) + '</blockquote>');
+      continue;
+    }
+    if (line.includes('|') && lines[i + 1]?.includes('|')) {
+      const head = cells(line), sep = cells(lines[i + 1]);
+      if (head.length && head.length === sep.length && sep.every((s) => /^:?-+:?$/.test(s))) {
+        flush();
+        const align = sep.map((s) => s.endsWith(':') ? (s.startsWith(':') ? 'center' : 'right') : 'left');
+        const row = (tag, values) => '<tr>' + align.map((a, j) =>
+          '<' + tag + ' style="text-align:' + a + '">' + inline(values[j] || '') + '</' + tag + '>').join('') + '</tr>';
+        out.push('<div class="table-scroll"><table><thead>' + row('th', head) + '</thead><tbody>');
+        i++;
+        while (lines[i + 1]?.includes('|') && !startsBlock(lines[i + 1])) out.push(row('td', cells(lines[++i])));
+        out.push('</tbody></table></div>');
+        continue;
+      }
+    }
+    if ((m = line.match(/^(#{1,6})\s+(.*)$/))) {
+      flush();
+      const tag = 'h' + Math.min(6, m[1].length + 2);
+      out.push('<' + tag + '>' + inline(m[2]) + '</' + tag + '>');
+    } else if (/^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+      flush(); out.push('<hr>');
+    } else if ((m = line.match(/^\s*([-+*•]|\d+[.)])\s+(.*)$/))) {
+      flush(/\d/.test(m[1]) ? 'ol' : 'ul');
+      out.push('<li>' + inline(m[2]) + '</li>');
+    } else if (!line.trim()) flush();
+    else { if (list) flush(); para.push(inline(line)); }
+  }
+  flush();
   return out.join('');
 }
 

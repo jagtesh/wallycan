@@ -148,6 +148,7 @@ export async function restore(ref, author = 'user') {
   const c = await getCommit(id);
   await checkoutTree(await treeOf(id));
   const made = await commit({ message: `Restore ${id.slice(0, 8)} (${c.message})`, author });
+  if (id === (await refs()).upstream) await setRefs({ updateAvailable: null });
   return { restored: id, ...made };
 }
 

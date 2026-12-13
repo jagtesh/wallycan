@@ -27,6 +27,22 @@ const PAGE = `<!doctype html><title>Test page</title>
 </script>`;
 
 const server = http.createServer(async (req, res) => {
+  if (req.url.startsWith('/results?')) {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    const q = new URL(req.url, base).searchParams.get('q');
+    if (q === 'blocked') return res.end('<p>Consent required</p>');
+    if (q === 'slow') return res.end('<a href="https://example.org/">Sample result</a><p>A useful snippet</p>');
+    const links = Array.from({length: 12}, (_, i) => `<article>
+      <a href="https://example.org/guides/${i}?topic=bicycle-repair&amp;lang=en"><h3>Bicycle repair guide ${i}</h3></a>
+      <p>How to check your tire pressure, change a tube and adjust your brakes using tools you already have at home. More video tutorials on this topic.</p>
+      <a href="https://example.org/about/${i}">About this result</a>
+    </article>`).join('');
+    return res.end(`<nav><a href="https://example.net/nav">Navigation</a></nav>
+      <div id="tads"><a href="https://ad.example.org"><h3>Sponsored</h3></a></div>
+      <div hidden><a href="https://hidden.example.org"><h3>Hidden</h3></a></div>
+      <article><a href="/url?q=https%3A%2F%2Fexample.org%2F"><h3>Sample result</h3></a><p>A useful snippet</p></article>
+      <a href="https://example.org/#fragment"><h3>Duplicate</h3></a>${links}`);
+  }
   if (req.url === '/page') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(PAGE); }
   if (req.url === '/v1/models') {
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -53,7 +69,43 @@ const server = http.createServer(async (req, res) => {
     const toolMsgs = body.messages.slice(lastUser).filter((m) => m.role === 'tool');
     const call = (index, id, name, args) => send({ tool_calls: [{ index, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
     const say = (text) => { for (const w of text.split(/(?<= )/)) send({ content: w }); send({}, { finish_reason: 'stop' }); };
-    if (ask.includes('pink')) { // self-modification: edit own stylesheet, reload, carry on
+    if (ask === 'Delayed failure' && !seen.delayed) {
+      seen.delayed = true;
+      await sleep(500);
+      res.write('data: {"error":{"message":"Request failed"}}\n\n');
+    } else if (ask === 'Truncated' && !seen.truncated) {
+      seen.truncated = true;
+      send({content:'Incomplete answer'});
+      return res.end();
+    } else if (ask === 'Delayed failure' || ask === 'Truncated') {
+      say('Recovered');
+    } else if (ask === 'Sandbox steer' && !toolMsgs.length) {
+      call(0, 'script', 'browser_js', {code:'await sleep(900); return await chrome.tabs.create({active:false, url:"'+base+'/page#oldplan"})'});
+      send({}, {finish_reason:'tool_calls'});
+    } else if (body.messages[0].content.includes('organic results')) {
+      if (ask.startsWith('slow\n')) {
+        send({reasoning:'waiting'});
+        return; // hold the stream open until the reader deadline aborts it
+      }
+      say('2,1,4,3,5');
+    } else if (ask === 'Show Markdown') {
+      say('Item | Count\n--- | ---:\nApples | 2\n> Note | **important**\ncontinued');
+    } else if (ask === 'Stream tool' && !toolMsgs.length) {
+      send({ reasoning: 'Checking tabs' });
+      await sleep(600);
+      send({ tool_calls: [{ index: 0, id: 'stream-tool', type: 'function', function: { name: 'tabs_list', arguments: '{' } }] });
+      await sleep(600);
+      send({ tool_calls: [{ index: 0, function: { arguments: '}' } }] });
+      send({}, { finish_reason: 'tool_calls' });
+    } else if (ask === 'Stream slowly' || ask === 'Concurrent') {
+      for (let i = 0; i < 36; i++) { send({ reasoning: 'part ' + i + ' ' }); await sleep(60); }
+      say('Finished streaming');
+    } else if (ask === 'Other chat' || ask === 'Queued follow-up' || ask === 'Redirect') {
+      say('Answer to ' + ask);
+    } else if (ask === 'Fail once') {
+      if (!seen.failed) { seen.failed = true; res.write('data: {"error":{"message":"Try again"}}\n\n'); }
+      else say('Recovered');
+    } else if (ask.includes('pink')) { // self-modification: edit own stylesheet, reload, carry on
       if (!toolMsgs.length) {
         call(0, 'call_w', 'code_write', { path: 'css/user.css', content: ':root { --accent: #ff00aa; }\n' });
         call(1, 'call_r', 'app_reload', { message: 'Make the accent colour pink' });
@@ -158,7 +210,8 @@ try {
     return { log: await vcs.log(), status: await vcs.status(), files: (await fs.walk('app')).map((f) => f.path).sort() };
   })()`);
   assert.equal(boot.log.length, 1);
-  assert.match(boot.log[0].message, /^Factory code v/);
+  assert.equal(boot.log[0].message, 'Factory code v0.4.2');
+  assert.equal(await panel.evaluate('HOST.info.version'), '0.4.2');
   assert.deepEqual(boot.log[0].marks, ['HEAD', 'good', 'upstream']);
   assert.equal(boot.status.dirty, false);
   assert.ok(boot.files.includes('app/js/app.js') && boot.files.includes('app/css/user.css') && !boot.files.includes('app/files.json'));
@@ -231,6 +284,24 @@ try {
   assert.match((await tool('browser_js', { code: 'return 1 + 1' })).r, /^2$/);
   console.log('✓ browser_js bridge (chrome.*, pageEval, xfetch, console, errors, timeout recovery)');
 
+  const isolation = await panel.evaluate(`(async () => {
+    const { runInSandbox, pauseSandbox } = await __import('js/host.js');
+    const ac = new AbortController(), other = new AbortController();
+    const first = runInSandbox('await sleep(2000)', {}, { signal:ac.signal }).catch(e => e.message);
+    let finished = false;
+    const second = runInSandbox('await sleep(150); return await chrome.runtime.id()', {}, { signal:other.signal })
+      .then(r => { finished = true; return r.value; });
+    pauseSandbox(other.signal, true);
+    await new Promise(r => setTimeout(r, 380));
+    ac.abort();
+    const error = await first;
+    const waited = !finished;
+    pauseSandbox(other.signal, false);
+    return { error, waited, value:await second };
+  })()`);
+  assert.deepEqual(isolation, { error: 'Aborted', waited: true, value: extId });
+  console.log('✓ pausing one sandbox and aborting another independently');
+
   // --- skills + export/import on OPFS ---
   await tool('skill_save', { name: 'Count Tabs', description: 'Counts tabs', instructions: 'run it', code: 'return (await chrome.tabs.query({})).length * (args.mult || 1);' });
   assert.match((await tool('skill_run', { name: 'count-tabs', args: { mult: 10 } })).r, /^\d+0$/);
@@ -252,7 +323,7 @@ try {
     const counts = await st.importAll(Uint8Array.from(atob(${JSON.stringify(zipInfo.b64)}), (c) => c.charCodeAt(0)));
     return { counts, skills: (await st.listSkills()).map((s) => s.name), key: st.providerById('openrouter').apiKey };
   })()`);
-  assert.deepEqual(data.skills, ['count-tabs', 'creating-skills', 'modifying-yourself', 'using-memory'], 'built-in skills seeded');
+  assert.deepEqual(data.skills, ['count-tabs', 'creating-skills', 'modifying-yourself', 'search-results', 'using-memory'], 'built-in skills seeded');
   assert.equal(data.key, 'sk-secret', 'import keeps existing key when export was redacted');
   console.log('✓ skills, export (redacted / full / with code history), import');
 
@@ -516,9 +587,300 @@ try {
   })()`);
   assert.notEqual(after.accent, '#ff00aa', 'factory styles are back');
   assert.deepEqual(after.convs, ['Make yourself pink', 'How many tabs?'], 'conversations untouched by the code reset');
-  assert.equal(after.skills, 4);
+  assert.equal(after.skills, 5);
   assert.equal(after.mem, 1);
   assert.equal(await host.evaluate(`document.getElementById('recovery').hidden`), true);
+  // Use real background tabs and target them through Chrome without switching focus.
+  const work = await panel.evaluate(`(async () => {
+    const { TOOLS } = await __import('js/tools.js');
+    const { AgentRun } = await __import('js/agent.js');
+    const { newConv } = await __import('js/state.js');
+    const run = new AgentRun(newConv(), {});
+    const ctx = { run, checkpoint: run.checkpoint, signal: run.ac.signal };
+    const act = (name, args) => TOOLS.find(t => t.name === name).run(args, ctx);
+    const active = async () => (await chrome.tabs.query({active:true,currentWindow:true}))[0].id;
+    const before = await active();
+    const url = ${JSON.stringify(base + '/page')};
+    const a = await act('navigate', { url });
+    const b = await act('navigate', { url, newTab:true });
+    await act('agent_tabs', {action:'select',tabId:a.id});
+    const snapshot = await act('page_snapshot', {});
+    await act('type_text', {ref:1,text:'Background'});
+    const value = await act('page_js', {code:'return document.querySelector("input").value'});
+    const other = await act('page_js', {tabId:b.id, code:'return document.querySelector("input").value'});
+    const after = await active();
+    for (const t of [a,b]) await act('agent_tabs', {action:'close',tabId:t.id});
+    return {before,after,a,b,value,other};
+  })()`);
+  assert.equal(work.before, work.after);
+  assert.ok(work.a.groupId >= 0 && work.a.groupId === work.b.groupId);
+  assert.equal(work.value, 'Background');
+  assert.equal(work.other, '');
+  console.log('✓ background group, tab selection, isolated typing, unchanged foreground');
+
+  const guards = await panel.evaluate(`(async () => {
+    const { TOOLS } = await __import('js/tools.js');
+    const { AgentRun } = await __import('js/agent.js');
+    const { newConv } = await __import('js/state.js');
+    const requests = [];
+    const ui = { approve: async ({name}) => { requests.push(name); return 'once'; } };
+    const a = new AgentRun(newConv(), ui), b = new AgentRun(newConv(), ui);
+    const byName = new Map(TOOLS.map(t=>[t.name,t]));
+    const act = (r, name, args) => r.execute({id:'test',function:{name,arguments:JSON.stringify(args)}},byName,1,[]);
+    const url = ${JSON.stringify(base + '/page')};
+    await act(a,'navigate',{url});
+    const id = a.tabId;
+    const denied = await act(b,'page_snapshot',{tabId:id});
+    const deniedWrite = await act(b,'type_text',{tabId:id,text:'wrong'});
+    const script = await act(b,'browser_js',{code:'return await pageEval('+id+', "return document.title")'});
+    const state = await __import('js/state.js');
+    await state.saveSkill({name:'tab-test',code:'return await chrome.tabs.reload(args.id)'});
+    const skill = await act(b,'skill_run',{name:'tab-test',args:{id}});
+    await state.deleteSkill('tab-test');
+    const created = await act(b,'browser_js',{code:'return (await chrome.tabs.create({active:true,url:'+JSON.stringify(url)+'})).active'});
+    const bId = b.tabId;
+    const previous = (await chrome.tabs.query({active:true,currentWindow:true}))[0].id;
+    await chrome.tabs.update(id,{active:true});
+    const active = await act(a,'type_text',{tabId:id,text:'wrong'});
+    const closing = await act(a,'agent_tabs',{action:'close',tabId:id});
+    const regular = await chrome.tabs.create({active:true,url});
+    await (await __import('js/tools.js')).waitForLoad(regular.id);
+    const read = await act(a,'page_snapshot',{tabId:regular.id});
+    const write = await act(a,'type_text',{ref:1,text:'approved'});
+    const result = await act(a,'page_snapshot',{});
+    await chrome.tabs.update(regular.id,{url:url+'?changed'});
+    await (await __import('js/tools.js')).waitForLoad(regular.id);
+    const changed = await act(a,'page_snapshot',{});
+    await chrome.tabs.update(previous,{active:true});
+    await chrome.tabs.remove([id,bId,regular.id]);
+    return {denied,deniedWrite,script,skill,created,active,closing,read,write,result,changed,requests};
+  })()`);
+  assert.match(guards.denied.content, /another conversation/);
+  assert.match(guards.deniedWrite.content, /another conversation/);
+  assert.match(guards.script.content, /another conversation/);
+  assert.match(guards.skill.content, /another conversation/);
+  assert.equal(guards.created.content, 'false');
+  assert.match(guards.active.content, /user is viewing/);
+  assert.match(guards.closing.content, /no longer a background tab/);
+  assert.match(guards.result.content, /value="approved"/);
+  assert.match(guards.changed.content, /User tab changed/);
+  assert.deepEqual(guards.requests, ['browser_js','skill_run','browser_js','use this tab for this turn']);
+  console.log('✓ cross-chat and foreground guards, sandbox routing and explicit user tab approval');
+
+  const migration = await panel.evaluate(`(async () => {
+    const state = await __import('js/state.js');
+    const { PREVIOUS_SEARCH_INSTRUCTIONS } = await __import('js/builtin-skills.js');
+    const current = await state.getSkill('search-results');
+    await state.saveSkill({ ...current, instructions: 'My own search instructions' });
+    await state.seedBuiltinSkills();
+    const custom = await state.getSkill(current.name);
+    await state.saveSkill({ ...current, instructions: PREVIOUS_SEARCH_INSTRUCTIONS });
+    await state.bumpSkillRuns(current.name);
+    await state.seedBuiltinSkills();
+    const upgraded = await state.getSkill(current.name);
+    return [custom.instructions, upgraded.instructions === current.instructions, upgraded.runs === current.runs + 1];
+  })()`);
+  assert.deepEqual(migration, ['My own search instructions', true, true]);
+
+  // Use a local results endpoint. Only the endpoint differs from a live search.
+  const searchFixture = (change, query = 'sample & test') => panel.evaluate(`(async () => {
+    const { webSearch, searchURL } = await __import('js/websearch.js');
+    const { waitForLoad } = await __import('js/tools.js');
+    const { AgentRun } = await __import('js/agent.js');
+    const { newConv } = await __import('js/state.js');
+    const run = new AgentRun(newConv(), {});
+    run.conv.messages.push({role:'user',content:'private parent message'});
+    const ctx = { run, checkpoint:run.checkpoint, signal:run.ac.signal };
+    const endpoint = ${JSON.stringify(base + '/results')};
+    const change = ${JSON.stringify(change)};
+    const load = async (...args) => {
+      const tab = await waitForLoad(...args);
+      if (change) {
+        run.setPaused(true);
+        const update = change === 'active' ? {active:true} : {url:endpoint + '?q=unrelated'};
+        await chrome.tabs.update(tab.id, update);
+        await waitForLoad(tab.id);
+        run.setPaused(false);
+      }
+      return tab;
+    };
+    try {
+      const reply = await webSearch({query:${JSON.stringify(query)}},ctx,load,
+        (query,engine) => endpoint + new URL(searchURL(query,engine)).search);
+      const tab = await chrome.tabs.get(reply.tabId);
+      return {active:tab.active, reply, usage:run.conv.usage, event:run.conv.trajectory.at(-1)};
+    } finally {
+      if (run.tabId) await chrome.tabs.remove(run.tabId);
+    }
+  })()`);
+  const beforeSearch = seen.bodies.length;
+  await assert.rejects(searchFixture('navigate'), /Search tab changed/);
+  await assert.rejects(searchFixture('active'), /no longer a background tab/);
+  await assert.rejects(searchFixture(null,'blocked'), /No visible search results/);
+  assert.equal(seen.bodies.length, beforeSearch, 'never transmit a replaced or foreground page');
+  const search = await searchFixture();
+  assert.equal(search.active, false);
+  assert.match(search.reply.results, /Sample result.*example.org/);
+  assert.equal(search.usage.prompt, 100);
+  const child = seen.bodies.at(-1);
+  assert.equal(child.messages.length, 2);
+  assert.equal(child.tools, undefined);
+  assert.doesNotMatch(JSON.stringify(child), /private parent message|tab-prefs/);
+  assert.match(child.messages[0].content, /organic results/);
+  assert.equal(child.max_tokens, 48);
+  assert.equal(search.event.candidates, 8);
+  assert.equal(search.event.inputChars, child.messages.reduce((n,m) => n + m.content.length, 0));
+  assert.ok(search.event.inputChars < 2100);
+  assert.match(child.messages[1].content, /1 example.org Sample result A useful snippet/);
+  assert.doesNotMatch(child.messages[1].content, /Navigation|Hidden|Sponsored|Duplicate|https:|topic=|About this result/);
+  assert.match(search.reply.results, /^- Bicycle repair guide 0 https:\/\/example.org\/guides\/0\?topic=bicycle-repair&lang=en/);
+  assert.equal(search.reply.results.split('\n').length, 5);
+  assert.ok(search.reply.results.length <= 2000);
+  assert.doesNotMatch(search.reply.results, /\|/);
+  const slowSearch = await searchFixture(null, 'slow');
+  assert.equal(slowSearch.event.fallback, 'Reader timed out');
+  assert.match(slowSearch.reply.results, /^- Sample result https:\/\/example.org\/ — A useful snippet/);
+  assert.equal(slowSearch.usage.prompt, 0);
+  console.log('✓ compact search ranking, grounded list, interrupted stream fallback and search tab checks');
+
+  const click = (id) => panel.evaluate(`document.getElementById('${id}').click()`);
+  const sendText = (text, action = 'send') => panel.evaluate(`(() => {
+    const i = document.getElementById('input');
+    i.value = ${JSON.stringify(text)}; i.dispatchEvent(new Event('input'));
+    document.getElementById('btn-${action}').click();
+  })()`);
+  const idle = () => until(() => panel.evaluate(`document.querySelector('#btn-send').textContent === 'Send'`), 'idle');
+  const readUI = () => panel.evaluate(`({text:document.querySelector('.msgs').innerText, retry:!!document.querySelector('.retry')})`);
+  const visibleActions = () => panel.evaluate(`[...document.querySelectorAll('#composer button:not(.model)')]
+    .filter(b => b.getClientRects().length && b.getBoundingClientRect().bottom <= innerHeight)
+    .map(b => b.textContent)`);
+  await click('btn-new');
+  assert.deepEqual(await visibleActions(), ['Send']);
+  await sendText('Concurrent');
+  await until(() => panel.evaluate(`!!document.querySelector('.live .reasoning')`),'unpaused stream');
+  assert.deepEqual(await visibleActions(), ['Pause','Stop']);
+  await click('btn-new');
+  await sendText('Other chat');
+  await idle();
+  assert.ok(await panel.evaluate(`__import('js/state.js').then(({S})=>[...S.runs.values()].some(r=>r.conv.title==='Concurrent' && !r.paused))`));
+  await until(() => panel.evaluate(`__import('js/state.js').then(({S})=>S.runs.size===0)`),'background complete');
+  const saved = await panel.evaluate(`__import('js/state.js').then(async ({S,loadConv})=>Promise.all(
+    S.index.slice(0,2).map(async c=>[c.title,(await loadConv(c.id)).messages.at(-1).content])))`);
+  assert.deepEqual(saved, [['Concurrent','Finished streaming'],['Other chat','Answer to Other chat']]);
+  console.log('✓ simultaneous unpaused chats finish and persist independently');
+
+  await click('btn-new');
+  await sendText('Delayed failure');
+  await sendText('Queued follow-up','queue');
+  await idle();
+  const failedUI = await readUI();
+  assert.ok(failedUI.retry);
+  assert.doesNotMatch(failedUI.text, /Queued follow-up/);
+  assert.match(await panel.evaluate(`document.querySelector('#pending').textContent`), /Held for retry.*Queued follow-up/);
+  await panel.evaluate(`document.querySelector('.retry').click()`);
+  await idle();
+  assert.match((await readUI()).text, /Recovered[\s\S]*Answer to Queued follow-up/);
+  await click('btn-new');
+  await sendText('Truncated');
+  await idle();
+  const partial = await readUI();
+  assert.match(partial.text,/Incomplete answer[\s\S]*ended early/);
+  assert.ok(partial.retry);
+  await panel.evaluate(`document.querySelector('.retry').click()`);
+  await idle();
+  assert.match((await readUI()).text, /Recovered/);
+  assert.doesNotMatch(JSON.stringify(seen.bodies.at(-1).messages), /Incomplete answer/);
+  console.log('✓ failed turn holds queue, truncated streams support clean retry');
+
+  await click('btn-new');
+  await sendText('Sandbox steer');
+  await until(()=>panel.evaluate(`!!document.querySelector('.approval')`),'approval');
+  await panel.evaluate(`document.querySelector('.approval .primary').click()`);
+  await until(()=>host.evaluate(`!!document.querySelector('iframe[src$="runner.html"]')`),'sandbox');
+  await click('btn-pause');
+  await sendText('Redirect','steer');
+  await sleep(1100);
+  const marked = () => panel.evaluate(`chrome.tabs.query({}).then(t=>t.some(x=>x.url?.endsWith('/page#oldplan')))`);
+  assert.equal(await marked(),false);
+  await click('btn-pause');
+  await idle();
+  assert.equal(await marked(),false);
+  assert.match((await readUI()).text,/Answer to Redirect/);
+  console.log('✓ steering a paused script cancels its old actions');
+
+  await click('btn-new');
+  await panel.evaluate(`document.querySelector('#input').value='unfinished new chat'`);
+  await click('btn-history');
+  await panel.evaluate(`document.querySelector('.conv').click()`);
+  await until(() => panel.evaluate(`document.querySelector('#drawer').hidden`), 'saved chat loaded');
+  assert.equal(await panel.evaluate(`document.querySelector('#input').value`), '');
+  await click('btn-history');
+  await panel.evaluate(`[...document.querySelectorAll('.conv')].find(c=>c.textContent.includes('unfinished new chat')).click()`);
+  assert.equal(await panel.evaluate(`document.querySelector('#input').value`),'unfinished new chat');
+  console.log('✓ unsent chats reopen from the drawer');
+
+  await click('btn-new');
+  await sendText('Show Markdown');
+  await idle();
+  assert.deepEqual(await panel.evaluate(`(() => {
+    const block = document.querySelector('.md .table-scroll');
+    const cell = block.querySelector('tbody td:last-child');
+    const quote = block.nextElementSibling;
+    return [block.querySelectorAll('tr').length, cell.textContent, getComputedStyle(cell).textAlign,
+      quote.tagName, quote.querySelector('b').textContent, quote.innerText.includes('continued')];
+  })()`), [2, '2', 'right', 'BLOCKQUOTE', 'important', true]);
+  console.log('✓ streamed Markdown separates aligned tables and multiline quotes');
+
+  await click('btn-new');
+  await sendText('Stream tool');
+  await until(() => panel.evaluate(`!!document.querySelector('.live .reasoning')`), 'reasoning before tool');
+  await panel.evaluate(`window.disclosure = document.querySelector('.live .reasoning'); disclosure.querySelector('summary').click()`);
+  await until(() => panel.evaluate(`!!document.querySelector('.live .tool')`), 'tool arguments streaming');
+  assert.ok(await panel.evaluate(`disclosure.isConnected && disclosure.open && !document.querySelector('.live .typing')`));
+  await idle();
+  assert.ok(await panel.evaluate(`document.querySelector('.reasoning').open`));
+  console.log('✓ thinking stays open as tool arguments stream in');
+
+  await click('btn-new');
+  await sendText('Stream slowly');
+  await until(() => panel.evaluate(`!!document.querySelector('.reasoning')`), 'live disclosure');
+  await panel.evaluate(`(() => {
+    document.querySelector('.reasoning summary').click();
+    window.dot = document.querySelector('.typing i');
+  })()`);
+  await sleep(280);
+  assert.ok(await panel.evaluate(`dot.isConnected && dot.getAnimations()[0].currentTime > 100 && document.querySelector('.reasoning').open`));
+  await click('btn-pause');
+  await panel.evaluate(`document.querySelector('#input').value = 'Follow-up'; document.querySelector('#input').dispatchEvent(new Event('input'))`);
+  assert.deepEqual(await visibleActions(), ['Steer','Queue','Resume','Stop']);
+  await sendText('Queued follow-up', 'queue');
+  await click('btn-new');
+  await sendText('Other chat');
+  await idle();
+  assert.match(await panel.evaluate(`document.querySelector('.msgs').innerText`), /Answer to Other chat/);
+  await click('btn-history');
+  await panel.evaluate(`[...document.querySelectorAll('.conv')].find(c => c.textContent.includes('Stream slowly')).click()`);
+  assert.equal(await panel.evaluate(`document.querySelector('#btn-pause').textContent`), 'Resume');
+  await sendText('Redirect', 'steer');
+  await click('btn-pause');
+  await idle();
+  const transcriptUI = await panel.evaluate(`document.querySelector('.msgs').innerText`);
+  assert.match(transcriptUI, /Finished streaming[\s\S]*Answer to Redirect[\s\S]*Answer to Queued follow-up/);
+  assert.doesNotMatch(transcriptUI, /Other chat/);
+  await sendText('Fail once');
+  await idle();
+  await panel.evaluate(`document.querySelector('.retry').click()`);
+  await idle();
+  assert.match(await panel.evaluate(`document.querySelector('.msgs').innerText`), /Recovered/);
+  await sendText('Stream slowly');
+  await until(() => panel.evaluate(`!!document.querySelector('.live .reasoning')`), 'second stream');
+  await click('btn-pause');
+  await click('btn-send');
+  await idle();
+  assert.equal(await panel.evaluate(`document.querySelectorAll('.live').length`), 0);
+  assert.deepEqual(panel.errors, []);
+  console.log('✓ live reasoning, pause, concurrent chats, steer, queue, retry and stop');
+
   await host.send('Page.navigate', { url: `chrome-extension://${extId}/panel.html#recovery` });
   await until(() => host.evaluate(`!document.getElementById('recovery').hidden && document.getElementById('recovery').innerText.includes('Opened on request')`), 'recovery on request');
   console.log('✓ recovery mode: opens when nothing starts, lists every version, factory reset keeps all data, also opens on request');
@@ -541,7 +903,48 @@ try {
   assert.ok(ff.moved.updated && ff.gone && ff.goodKept && ff.headIsUpstream && !ff.dirty, JSON.stringify(ff));
   assert.match(ff.msg, /includes local version/);
   console.log('✓ factory update: recorded beside unknown local changes, fast-forwarded over a listed local version');
-  panel.errors.length = 0;
+  const restored = await host.evaluate(`(async () => {
+    const vcs = await import('/host/vcs.js'), fs = await import('/host/store.js'), boot = await import('/host/boot.js');
+    await fs.writeText('app/obsolete.js', '// previous release');
+    const old = await vcs.commit({ message:'old release', author:'upstream' });
+    await vcs.setRefs({upstream:old.id});
+    await fs.writeText('app/obsolete.js','// customized');
+    await vcs.commit({message:'local change'});
+    const reset = await vcs.restore('upstream');
+    const next = await boot.ensureInstalled({supersedes:[]});
+    return {different:old.id !== reset.id, updated:next.updated, obsolete:await fs.exists('app/obsolete.js')};
+  })()`);
+  assert.deepEqual(restored, {different:true, updated:true, obsolete:false});
+  console.log('✓ factory reset still receives subsequent upgrades automatically');
+
+  // Simulate an older customized app which lacks the new controls. The host
+  // must offer an update even if the installed app knows nothing about it.
+  await host.evaluate(`(async () => {
+    const fs = await import('/host/store.js'), vcs = await import('/host/vcs.js');
+    const r = await vcs.refs();
+    await fs.writeText('app/css/user.css', '#btn-pause { display:none }');
+    await vcs.setRefs({ updateAvailable:r.upstream });
+  })()`);
+  panel.close();
+  await host.send('Page.navigate', {url: `chrome-extension://${extId}/panel.html`});
+  panel = await attachApp('customized app');
+  await until(() => host.evaluate(`!document.querySelector('#update').hidden`), 'host update prompt');
+  assert.match(await host.evaluate(`document.querySelector('#update summary').innerText`), /v0\.4\.2 available/);
+  const beforeUpdate = await panel.evaluate(`__import('js/state.js').then(({S}) => S.index.map(c => c.id))`);
+  assert.ok(beforeUpdate.length);
+  await host.evaluate(`document.querySelector('#update summary').click(); document.querySelector('#use-update').click()`);
+  panel.close();
+  panel = await attachApp('updated app');
+  await until(() => host.evaluate(`!document.querySelector('iframe.slot').hidden && document.querySelector('#update').hidden`), 'updated panel');
+  assert.equal(await panel.evaluate('HOST.info.updateAvailable'), null);
+  assert.deepEqual(await panel.evaluate(`__import('js/state.js').then(({S}) => S.index.map(c => c.id))`), beforeUpdate);
+  const backup = await host.evaluate(`(async () => {
+    const vcs = await import('/host/vcs.js');
+    const [current, prior] = await vcs.log(2);
+    return [await vcs.readFileAt(prior.id,'css/user.css'), await vcs.diff('HEAD','upstream')];
+  })()`);
+  assert.deepEqual(backup, ['#btn-pause { display:none }', '(no differences)']);
+  console.log('✓ host updates customized app, preserves local code history and chats');
 
   assert.deepEqual(panel.errors, [], 'no console errors or uncaught exceptions in the panel');
   console.log('\nSMOKE TEST PASSED');

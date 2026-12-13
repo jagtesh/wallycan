@@ -1,7 +1,14 @@
 // Skills that ship with the extension. They are installed once into OPFS as ordinary skills,
 // so the user (and the agent) can edit or delete them.
 
+export const PREVIOUS_SEARCH_INSTRUCTIONS = `Read the supplied search page for the query. Return up to eight relevant organic results in rank order, with title, exact URL from the supplied links, and a short description grounded in visible text. Skip ads and navigation. Do not invent links or claim to have visited them. If blocked by consent, a challenge or missing results, report that plainly.`;
+
 export const BUILTIN_SKILLS = [
+  {
+    name: 'search-results',
+    description: 'Reader instructions used automatically by web_search in its own context.',
+    instructions: `Select up to five relevant organic results. Skip ads and navigation. Reply only with their numbers in order, e.g. 1,3,4. Reply 0 if none.`,
+  },
   {
     name: 'using-memory',
     description: 'How to use long-term memory: what to save, how to write it, when to update or delete, and how to recall past conversations. Read before your first memory_write in a conversation.',

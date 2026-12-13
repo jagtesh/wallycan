@@ -28,10 +28,10 @@ export function makeHandlers(sup) {
       return op === 'evaluate' ? cdp.evaluate(id, expression) : cdp.send(id, method, params || {});
     },
     activeTab: () => activeTabId(),
-    run: async ({ code, args, timeoutMs, abortId }) => {
+    run: async ({ code, args, timeoutMs, abortId, port }) => {
       const ac = new AbortController();
       if (abortId) aborts.set(abortId, ac);
-      try { return await runInSandbox(code, args, { timeoutMs, signal: ac.signal }); } finally { aborts.delete(abortId); }
+      try { return await runInSandbox(code, args, { timeoutMs, signal: ac.signal, control: ac, port }); } finally { aborts.delete(abortId); }
     },
     fetch: async ({ url, opts = {}, abortId }) => {
       const ac = new AbortController();
@@ -45,6 +45,7 @@ export function makeHandlers(sup) {
         throw e;
       }
     },
+    pauseRun: ({ abortId, paused }) => { aborts.get(abortId)?.pause?.(paused); },
     abort: ({ abortId }) => { aborts.get(abortId)?.abort(); aborts.delete(abortId); },
     download: ({ name, data, type }) => downloadBytes(name, data, type),
     estimate: async () => { const e = await navigator.storage.estimate(); return { usage: e.usage, quota: e.quota }; },

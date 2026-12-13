@@ -1,7 +1,7 @@
 // App state + persistence (settings, conversations, skills) on top of OPFS.
 import * as fs from './store.js';
 import { rpc, download, info } from './host.js';
-import { BUILTIN_SKILLS } from './builtin-skills.js';
+import { BUILTIN_SKILLS, PREVIOUS_SEARCH_INSTRUCTIONS } from './builtin-skills.js';
 
 export const OPENROUTER_URL = 'https://openrouter.ai/api/v1';
 
@@ -29,7 +29,7 @@ const DEFAULTS = {
 export const RECENTS_MAX = 5;
 
 /** S.settings, S.index (conversation list), S.conv (open conversation), S.run (active AgentRun) */
-export const S = { settings: null, index: [], conv: null, run: null };
+export const S = { settings: null, index: [], conv: null, runs: new Map(), get run() { return this.runs.get(this.conv?.id); } };
 
 export const uid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -82,27 +82,35 @@ export async function loadIndex() {
   return S.index;
 }
 
-export async function saveConv(c) {
+// OPFS writers can finish out of order. Serialize the shared index across chats.
+let writes = Promise.resolve();
+function serialize(fn) {
+  const result = writes.then(fn);
+  writes = result.catch(() => {});
+  return result;
+}
+
+export const saveConv = (c) => serialize(async () => {
   if (!c.messages.length) return;
   c.updatedAt = Date.now();
   await fs.writeJSON(convPath(c.id), c);
   S.index = [indexEntry(c), ...S.index.filter((x) => x.id !== c.id)];
   await fs.writeJSON(INDEX, S.index);
-}
+});
 
 export const loadConv = (id) => fs.readJSON(convPath(id), null);
 
-export async function deleteConv(id) {
+export const deleteConv = (id) => serialize(async () => {
   await fs.remove(convPath(id));
   S.index = S.index.filter((x) => x.id !== id);
   await fs.writeJSON(INDEX, S.index);
-}
+});
 
-export async function deleteAllConvs() {
+export const deleteAllConvs = () => serialize(async () => {
   await fs.remove('conversations');
   S.index = [];
   await fs.writeJSON(INDEX, []);
-}
+});
 
 // ---------- skills ----------
 export const skillSlug = (name) => String(name || '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
@@ -142,6 +150,13 @@ export async function seedBuiltinSkills() {
   const s = S.settings;
   let changed = false;
   for (const b of BUILTIN_SKILLS) {
+    // Only migrate an unchanged factory reader. Keep edits, deletions and run counts.
+    if (b.name === 'search-results') {
+      const saved = await getSkill(b.name);
+      if (saved?.instructions === PREVIOUS_SEARCH_INSTRUCTIONS && !saved.code) {
+        await fs.writeJSON(skillPath(b.name), { ...saved, instructions: b.instructions });
+      }
+    }
     if (s.seededSkills.includes(b.name)) continue;
     if (!await getSkill(b.name)) await saveSkill(b);
     s.seededSkills.push(b.name);

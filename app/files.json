@@ -19,7 +19,9 @@
   "js/state.js",
   "js/store.js",
   "js/tools.js",
+  "js/websearch.js",
   "js/widgetgallery.js",
   "js/widgetprobe.js",
-  "js/widgets.js"
+  "js/widgets.js",
+  "js/worktabs.js"
 ]

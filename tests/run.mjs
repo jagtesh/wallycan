@@ -71,6 +71,65 @@ const { md } = await import('../app/js/dom.js');
   assert.ok(html.includes('href="https://e.com/?a=1&amp;b=2"'));
   assert.ok(!html.includes('href="javascript'));
 }
+{
+  const html = md('> **Quote**\r\n>\r\n> > nested\r\n\r\nName | Value\r\n:--- | ---:\r\nA \\| B | `**code**`\r\n<script> | ~~old~~');
+  assert.match(html, /<blockquote><p><b>Quote<\/b><\/p><blockquote><p>nested<\/p><\/blockquote><\/blockquote>/);
+  assert.match(html, /<thead>.*text-align:right">Value/);
+  assert.match(html, /A \| B.*<code>\*\*code\*\*<\/code>/);
+  assert.match(html, /&lt;script&gt;.*<del>old<\/del>/);
+  assert.match(md('| a | b |\n| :-: | --- |\n| c | d |'), /text-align:center">c/);
+  assert.doesNotMatch(md('a | b\n--- | plain'), /<table>/);
+  assert.doesNotMatch(md('~~~\n> text\na|b\n---|---\n~~~'), /<blockquote>|<table>/);
+  assert.match(md('A | B\n---|---\nx | y\n> A | B\ncontinued'), /<\/table><\/div><blockquote><p>A \| B<br>continued<\/p><\/blockquote>/);
+  assert.match(md('A | B\n---|---\nx | y\n# A | B'), /<\/table><\/div><h3>A \| B<\/h3>/);
+  assert.equal(md('foo__bar__baz foo_bar_baz _yes_ __also__'), '<p>foo__bar__baz foo_bar_baz <i>yes</i> <b>also</b></p>');
+}
+{
+  const { searchURL, matchesSearch, readerInput, resultList } = await import('../app/js/websearch.js');
+  assert.equal(searchURL('a + b', 'brave'), 'https://search.brave.com/search?q=a+%2B+b');
+  assert.equal(searchURL('a & b', 'duckduckgo'), 'https://duckduckgo.com/?q=a+%26+b');
+  assert.throws(() => searchURL('x', 'unknown'));
+  assert.throws(() => searchURL(' '));
+  const expected = searchURL('sample & test');
+  assert.equal(expected, 'https://www.google.com/search?q=sample+%26+test');
+  assert.ok(matchesSearch(expected + '&hl=en', expected));
+  for (const other of [expected + '&q=other', searchURL('other'), searchURL('sample & test', 'brave'), 'https://www.google.com/']) {
+    assert.equal(matchesSearch(other, expected), false);
+  }
+  const rows = Array.from({ length: 8 }, (_, i) => ({
+    title: 'Entry ' + i, url: 'https://example.org/' + i, snippet: 'a'.repeat(105),
+  }));
+  assert.equal(resultList(rows, '0'), '');
+  assert.equal(resultList(rows, '[2,2,1,99]').split('\n').length, 2);
+  assert.match(resultList(rows, 'https://made-up.invalid'), /^- Entry 0/);
+  assert.doesNotMatch(resultList(rows, 'https://made-up.invalid'), /made-up/);
+  const long = rows.map(r => ({...r, url:r.url + '?ref=' + 'z'.repeat(1300)}));
+  assert.ok(readerInput('q'.repeat(400), 'google', long).length < 1900);
+  const formatted = resultList(long, '1,2,3,4,5');
+  assert.ok(formatted.length <= 2000 && formatted.includes(long[0].url));
+  const custom = readerInput('q','brave', long, true);
+  assert.ok(custom.length <= 2400);
+  assert.deepEqual(JSON.parse(custom).page.links, [[long[0].title, long[0].url]]);
+}
+{
+  const { chat } = await import('../app/js/providers.js');
+  const original = HOST.rpc;
+  const stream = (data) => {
+    HOST.rpc = async () => ({ status: 200, headers: [['content-type', 'text/event-stream']], body: new Response(data).body });
+    return chat({ provider: {}, model: 'test', messages: [] });
+  };
+  try {
+    const answer = 'data: {"choices":[{"delta":{"content":"ok"}}]}';
+    assert.equal((await stream(answer + '\n\ndata: [DONE]')).message.content, 'ok');
+    assert.equal((await stream(answer + '\ndata: {"choices":[{"finish_reason":"stop"}]}')).finish, 'stop');
+    await assert.rejects(stream(answer), /ended early/);
+    await assert.rejects(stream(answer + '\ndata: {bad}\ndata: [DONE]'), /Invalid response stream/);
+    await assert.rejects(stream('data: [DONE]'), /no response/);
+    await assert.rejects(stream('data: {"choices":[{"delta":{"tool_calls":[{"index":0}]}}]}\ndata: [DONE]'), /no response/);
+  } finally {
+    HOST.rpc = original;
+  }
+}
 const { prepareMessages } = await import('../app/js/agent.js');
 {
   const img = (n) => ({ role: 'user', _synthetic: true, content: [{ type: 'text', text: 't' }, { type: 'image_url', image_url: { url: `data:${n}` } }] });

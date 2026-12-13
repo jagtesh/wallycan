@@ -15,13 +15,34 @@ Use a model that supports tool calling.
 
 | | |
 |---|---|
-| **Chat** | Streaming agent loop with collapsible tool cards and approval prompts. |
+| **Chat** | Streaming Markdown including tables and quotes, with expandable reasoning, tool cards and approval prompts. |
 | **Trajectory** | Every model turn, tool call, approval and error of a conversation, with timings and token counts. Downloadable as JSON. |
 | **Conversations** | Saved automatically; search, reopen, delete from the ☰ drawer. |
 | **Skills** | Procedures the agent saves after working out a repeatable task (instructions + optional runnable code). Listed to the agent at the start of each run; editable, importable, exportable. |
 | **Memory** | Durable facts the agent chooses to remember (who you are, preferences, corrections, projects, where things live). Shown to it at the start of every chat; you can read, edit, add and delete entries. Can be switched off in Settings → Agent. |
 | **Past conversations** | The agent can list and search earlier chats by text or date (`conversations_search`, `conversation_read`). |
 | **Settings** | Providers, per-tool permissions (Allow / Ask first / Off), MCP servers, WebMCP, data export/import. |
+
+## Working in multiple chats
+
+Use **＋** to start another chat while a turn is running. The **☰** drawer lists running chats first and shows which ones are paused or need approval. Each run keeps its model, draft and approval prompts separate. Switch away from an unsent chat and it appears as a **Draft** in the drawer. Keep the panel open. Closing or reloading it ends in-memory runs and clears pending input.
+
+At rest the composer shows **Send**. During a turn it shows **Pause** and **Stop**. Type a follow-up or attach an image while the turn is running or paused to reveal **Steer** and **Queue**.
+
+- **Pause** holds model output and the next tool or browser action. **Resume** continues. Work already dispatched to a page, provider or external service can finish while paused.
+- **Steer** interrupts the active tool, skips remaining calls from the old plan and inserts your correction before the next model step. If paused, resume when ready.
+- **Queue** or Enter sends a follow-up after the current turn. Remove pending messages above the input. **Stop** cancels this run and its pending messages.
+- **Retry** below a failed model request keeps previous tool results and discards any partial reply. Queued messages stay on hold until the retry succeeds or you remove them.
+
+Independent navigation opens inactive tabs grouped by conversation. The agent can list, select and close its own tabs with `agent_tabs`. Page tools, browser scripts and runnable skills check tab ownership and reject actions on another chat’s working tabs or a working tab you’re viewing. To work on an existing user page, ask about that tab or form and approve access for the turn. A URL change requires fresh approval. Group ownership lasts for the panel session. Site popups and code already running on a page can still affect focus.
+
+## Web search
+
+`web_search` accepts a `query` and an optional `engine` (`google` by default, `duckduckgo` or `brave`). Chrome opens the results in a background tab, filters navigation and duplicates, and collects up to eight visible titles, domains and short snippets. The built-in `search-results` reader ranks them by number in a separate model request with a 48-token output limit. It receives no chat history, memory or tools. WallyCan adds the original links locally and sends the chat up to five results in a short list plus the tab ID.
+
+If the reader takes longer than nine seconds or fails, WallyCan uses page order. Page loading has its own 15-second limit. Consent pages or challenges may block results. **Trajectory → Search reader** shows page and reader timings, fallback reasons and provider token counts when available. Those counts cover the reader request only.
+
+The upgrade preserves edited or deleted search skills. Custom reader instructions receive a compact version of the previous JSON format with links and snippets, with a 320-token response limit.
 
 ## Architecture: a thin host and a self-modifiable app
 
@@ -43,9 +64,11 @@ MV3 forbids extension pages from running code that is not in the package, with o
 
 Styles: `app/css/user.css` is loaded after `app.css`; the agent is told to put restyling there.
 
-**Extension updates.** If the packaged `app/` changes and the local copy was never modified, it is replaced. If it was modified, the local code is kept and the new factory code is recorded beside it (`upstream`); the agent can diff and merge it on request.
+**Extension updates.** After a turn finishes, click **Reload** for WallyCan in `chrome://extensions` and reopen the panel. There is no need to uninstall. If the app files still match the previous release, including after a factory reset, they update automatically.
 
-**Developing.** After editing files under `app/`, run `node scripts/files.mjs` (regenerates `app/files.json`) and reload the extension. If your installed copy has self-modifications, your disk edits arrive as "update available" rather than replacing them; use recovery → "Reset code to factory" to take them. The exception: if the installed version's commit id is listed in `host/supersedes.json` (meaning the packaged `app/` was built from that version, e.g. from an export), the host moves straight to the packaged code.
+If you customized the app code, a **Using local code** notice at the top of the panel offers the new version. Expand it and select **Use update** to save the current code in version history and restart with the packaged app. Saved conversations, settings and skills stay in place. To keep your customizations active, select **Keep local code** and ask WallyCan to merge the factory changes.
+
+**Developing.** After adding or removing files under `app/`, run `node scripts/files.mjs` to regenerate `app/files.json`. Reload the extension to pick up code changes. A clean local version listed in `host/supersedes.json` updates automatically because the packaged app already incorporates its changes.
 
 **Self-observation.** The agent can see itself with `app_logs` (console and uncaught errors of the app frame), `app_js` (run code in its own interface), `fs_list` / `fs_read` (its stored files, API keys redacted) and `host_read` (the immutable host source and the rpc kinds it answers).
 
@@ -55,7 +78,7 @@ Styles: `app/css/user.css` is loaded after `app.css`; the agent is told to put r
 
 ### How it controls the browser
 
-- `browser_js` runs model-written JavaScript against the real `chrome.*` extension APIs (tabs, tab groups, windows, bookmarks, history, downloads, sessions…). The code runs in its own sandboxed frame (`runner.html`) and each `chrome.*` call is proxied to the host (`host/coderunner.js`).
+- `browser_js` runs model-written JavaScript in a sandboxed frame (`runner.html`). The host (`host/coderunner.js`) routes tab and page operations through the initiating chat (`app/js/worktabs.js`). Scripts can query windows and tabs, create background tabs, and request approval to move, close or group tabs. Direct window focus and tab activation are disabled.
 - `page_js`, `click`, `type_text`, `press_key`, `screenshot`, `cdp` go through the DevTools Protocol (`chrome.debugger`), so they work on pages with strict CSP and produce trusted input events. Chrome shows its "debugging this browser" bar while a run is active.
 - `page_snapshot` / `read_page` give the model a compact text view of a page with `[ref]` handles.
 - **WebMCP**: tools that pages register through `navigator.modelContext` are recorded by a small page script and exposed via `webmcp_list_tools` / `webmcp_call_tool`.
@@ -65,7 +88,7 @@ Styles: `app/css/user.css` is loaded after `app.css`; the agent is told to put r
 
 Memory follows the two-layer pattern used by current assistants: a small set of deliberately saved notes that is always in context, plus on-demand search over full conversation history. Notes are typed (`user`, `feedback`, `project`, `reference`), one topic per file. While memory is small (under ~6,000 characters) the whole text goes into the prompt; beyond that only a name/description index does, and the agent opens entries with `memory_read`.
 
-Three skills are installed on first run and are ordinary, editable skills: `using-memory` (what to save, what not to, how to keep it correct, how to recall past chats) `creating-skills` (when a procedure deserves a skill, how to structure, parameterize and test it), and `modifying-yourself` (file layout, the edit → diff → reload → verify loop, and the rules that keep it from breaking itself). Delete them and they stay deleted.
+Four skills are installed on first run and are ordinary, editable skills: `search-results` (read a web search page), `using-memory` (what to save, what not to, how to keep it correct, how to recall past chats) `creating-skills` (when a procedure deserves a skill, how to structure, parameterize and test it), and `modifying-yourself` (file layout, the edit → diff → reload → verify loop, and the rules that keep it from breaking itself). Delete them and they stay deleted.
 
 ### Permissions and safety
 

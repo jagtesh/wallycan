@@ -1,6 +1,8 @@
 // Built-in agent tools. Each: { name, description, parameters, risk, run(args, ctx) }.
 // risk: 'read' (observe), 'act' (drive pages), 'code' (arbitrary code / raw protocol),
 // 'self' (changes this app's own code).
+import { openBackground, manageTabs, targetTab, scriptAction, checkProtocol } from './worktabs.js';
+import { webSearch } from './websearch.js';
 import * as cdp from './cdp.js';
 import { runInSandbox, activeTabId, rpc } from './host.js';
 import * as fs from './store.js';
@@ -13,14 +15,20 @@ import { listWidgets, getWidget, saveWidget, deleteWidget } from './widgets.js';
 import { inspectWidget } from './widgetprobe.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const tabOf = async (args) => (args.tabId != null ? Number(args.tabId) : activeTabId());
+const tabOf = async (args, ctx) => ctx?.run ? targetTab(ctx.run, args.tabId) : (args.tabId != null ? Number(args.tabId) : activeTabId());
+const recheck = async (ctx, id) => ctx.run ? targetTab(ctx.run, id, true) : ctx.checkpoint?.();
+const scriptOptions = (ctx, timeoutMs) => ({
+  timeoutMs, signal: ctx.signal,
+  onBrowser: ctx.run && ((kind, payload) => scriptAction(ctx.run, kind, payload)),
+});
 const obj = (properties, required = []) => ({ type: 'object', properties, required });
-const TAB = { type: 'integer', description: 'Tab id. Defaults to the active tab.' };
+const TAB = { type: 'integer', description: 'Defaults to this run’s working tab. Pass a user tab ID only for requested existing-page work.' };
 
-async function waitForLoad(tabId, timeoutMs = 15000) {
+export async function waitForLoad(tabId, timeoutMs = 15000, signal) {
   const end = Date.now() + timeoutMs;
   await sleep(150);
   while (Date.now() < end) {
+    signal?.throwIfAborted();
     const t = await chrome.tabs.get(tabId).catch(() => null);
     if (!t) return null;
     if (t.status === 'complete') return t;
@@ -97,7 +105,9 @@ function pageLocate(ref) {
   if (!el || !el.isConnected) throw new Error(`Unknown or stale ref ${ref}. Take a new page_snapshot.`);
   el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
   const r = el.getBoundingClientRect();
-  return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height, tag: el.tagName.toLowerCase() };
+  const link = el.closest('a[href]');
+  const newURL = link?.target === '_blank' && /^https?:/.test(link.href) ? link.href : null;
+  return { newURL, x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, h: r.height, tag: el.tagName.toLowerCase() };
 }
 
 function pageDomClick(ref) {
@@ -220,7 +230,7 @@ function sandboxResult(r) {
   return v + logs;
 }
 
-const SANDBOX_API = `Available in scope: \`chrome\` (every extension API method, called as async functions, e.g. \`await chrome.tabs.query({})\`, \`await chrome.tabGroups.update(id, {title})\`, \`await chrome.bookmarks.search(q)\`; callbacks/event listeners are not supported; read a constant with a zero-arg call such as \`await chrome.runtime.id()\`), \`pageEval(tabId, code)\` (run an async function body inside a page, returns its JSON value; tabId null = active tab), \`cdp(tabId, method, params)\`, \`activeTab()\`, \`xfetch(url, opts)\` → {ok,status,headers,text} (cross-origin fetch with the extension's host access), \`sleep(ms)\`, \`console.log\` (captured), \`args\`. Nothing else: this code runs in a separate sandbox, not inside your app, so your tools (browser_js, code_read, …) are not functions here, and your app's modules, DOM and stored files are out of reach. Use app_js for your own interface and fs_read for your stored files.`;
+const SANDBOX_API = `Available in scope: \`chrome\` (async extension APIs, with tab access limited to this chat or explicit user approval, e.g. \`await chrome.tabs.query({})\`, \`await chrome.tabGroups.update(id, {title})\`, \`await chrome.bookmarks.search(q)\`; callbacks/event listeners are not supported; read a constant with a zero-arg call such as \`await chrome.runtime.id()\`), \`pageEval(tabId, code)\` (run an async function body inside a page, returns its JSON value; tabId null = working tab, or request the active tab), \`cdp(tabId, method, params)\`, \`activeTab()\`, \`xfetch(url, opts)\` → {ok,status,headers,text} (cross-origin fetch with the extension's host access), \`sleep(ms)\`, \`console.log\` (captured), \`args\`. Nothing else: this code runs in a separate sandbox, not inside your app, so your tools (browser_js, code_read, …) are not functions here, and your app's modules, DOM and stored files are out of reach. Use app_js for your own interface and fs_read for your stored files.`;
 
 /** Where old_text nearly matches, for a useful "not found" error. */
 function nearestLines(text, old) {
@@ -291,27 +301,39 @@ export const TOOLS = [
     },
   },
   {
+    name: 'web_search', risk: 'act',
+    description: 'Search the web in a new background tab. Returns a short list of links and snippets plus tabId. Present as a list unless asked otherwise. Defaults to Google.',
+    parameters: obj({ query: { type: 'string' }, engine: { type: 'string', enum: ['google', 'duckduckgo', 'brave'] } }, ['query']),
+    run: (args, ctx) => webSearch(args, ctx, waitForLoad),
+  },
+  {
+    name: 'agent_tabs', risk: 'act',
+    description: 'List, select without focusing, or close tabs created by this chat. Use navigate with newTab to add one.',
+    parameters: obj({ action: { type: 'string', enum: ['list', 'select', 'close'] }, tabId: TAB }, ['action']),
+    run: manageTabs,
+  },
+  {
     name: 'navigate', risk: 'act',
-    description: 'Go to a URL (in the given/active tab, or a new tab), or go back/forward/reload. Waits for the page to load.',
+    description: 'Go to a URL (defaults to a background tab in this chat’s group), or go back/forward/reload. Waits for the page to load.',
     parameters: obj({
       url: { type: 'string' },
       action: { type: 'string', enum: ['back', 'forward', 'reload'], description: 'Use instead of url.' },
       newTab: { type: 'boolean', description: 'Open url in a new tab.' },
       tabId: TAB,
     }),
-    async run(args) {
+    async run(args, ctx) {
       let tabId;
       if (args.url) {
         const url = /^[a-z][a-z0-9+.-]*:/i.test(args.url) ? args.url : `https://${args.url}`;
-        if (args.newTab) tabId = (await chrome.tabs.create({ url, active: true })).id;
-        else { tabId = await tabOf(args); await chrome.tabs.update(tabId, { url }); }
+        if (args.newTab || (args.tabId == null && (!ctx.run?.working || ctx.run.tabId == null))) tabId = await openBackground(ctx.run, url);
+        else { tabId = await tabOf(args, ctx); await chrome.tabs.update(tabId, { url }); }
       } else if (args.action) {
-        tabId = await tabOf(args);
+        tabId = await tabOf(args, ctx);
         const fn = { back: 'goBack', forward: 'goForward', reload: 'reload' }[args.action];
         if (!fn) throw new Error(`Unknown action ${args.action}`);
         await chrome.tabs[fn](tabId);
       } else throw new Error('Provide url or action');
-      const t = await waitForLoad(tabId);
+      const t = await waitForLoad(tabId, 15000, ctx.signal);
       return t ? tabInfo(t) : 'Tab closed';
     },
   },
@@ -319,23 +341,23 @@ export const TOOLS = [
     name: 'page_snapshot', risk: 'read',
     description: 'List the visible interactive elements of a page, each with a [ref] number usable with click and type_text. Includes open shadow DOM, not iframes. Refs stay valid until the page navigates or re-renders.',
     parameters: obj({ tabId: TAB, max: { type: 'integer', description: 'Max elements (default 300).' } }),
-    async run(args) { return cdp.evalFn(await tabOf(args), pageSnapshot, args.max || 300); },
+    async run(args, ctx) { return cdp.evalFn(await tabOf(args, ctx), pageSnapshot, args.max || 300); },
   },
   {
     name: 'read_page', risk: 'read',
     description: 'Get the visible text of a page (or of the first element matching a CSS selector).',
     parameters: obj({ tabId: TAB, selector: { type: 'string' }, maxChars: { type: 'integer', description: 'Default 15000.' } }),
-    async run(args) { return cdp.evalFn(await tabOf(args), pageRead, args.selector || null, args.maxChars || 15000); },
+    async run(args, ctx) { return cdp.evalFn(await tabOf(args, ctx), pageRead, args.selector || null, args.maxChars || 15000); },
   },
   {
     name: 'screenshot', risk: 'read',
     description: 'Capture the visible part of a tab as an image you can look at. Prefer page_snapshot/read_page when text is enough.',
     parameters: obj({ tabId: TAB }),
     async run(args, ctx) {
-      const tabId = await tabOf(args);
+      const tabId = await tabOf(args, ctx);
       const shot = await Promise.race([
         cdp.send(tabId, 'Page.captureScreenshot', { format: 'jpeg', quality: 70 }),
-        sleep(10000).then(() => { throw new Error('Screenshot timed out (the tab may be in the background; activate it first)'); }),
+        sleep(10000).then(() => { throw new Error('Screenshot timed out (the tab may be in the background; use page_snapshot instead)'); }),
       ]);
       const img = await shrinkImage(`data:image/jpeg;base64,${shot.data}`);
       const seen = ctx.attachImage(img.url);
@@ -346,22 +368,29 @@ export const TOOLS = [
     name: 'click', risk: 'act',
     description: 'Click an element by its [ref] from page_snapshot, using real mouse events.',
     parameters: obj({ ref: { type: 'integer' }, tabId: TAB, double: { type: 'boolean' } }, ['ref']),
-    async run(args) {
-      const tabId = await tabOf(args);
+    async run(args, ctx) {
+      const tabId = await tabOf(args, ctx);
       const p = await cdp.evalFn(tabId, pageLocate, args.ref);
+      await recheck(ctx, tabId);
+      if (ctx.run?.working && p.newURL) {
+        const id = await openBackground(ctx.run, p.newURL);
+        await waitForLoad(id, 15000, ctx.signal);
+        return 'Opened link in background tab ' + id;
+      }
       if (p.w < 1 || p.h < 1) {
         await cdp.evalFn(tabId, pageDomClick, args.ref);
       } else {
         const base = { x: p.x, y: p.y, button: 'left' };
         await cdp.send(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y });
         for (let n = 1; n <= (args.double ? 2 : 1); n++) {
+          await recheck(ctx, tabId);
           await cdp.send(tabId, 'Input.dispatchMouseEvent', { ...base, type: 'mousePressed', clickCount: n });
           await cdp.send(tabId, 'Input.dispatchMouseEvent', { ...base, type: 'mouseReleased', clickCount: n });
         }
       }
       await sleep(350);
       const t = await chrome.tabs.get(tabId).catch(() => null);
-      if (t?.status === 'loading') await waitForLoad(tabId, 8000);
+      if (t?.status === 'loading') await waitForLoad(tabId, 8000, ctx.signal);
       const after = await chrome.tabs.get(tabId).catch(() => null);
       return `Clicked ${p.tag} [${args.ref}].${after ? ` Page: ${after.url}` : ''}`;
     },
@@ -374,15 +403,16 @@ export const TOOLS = [
       clear: { type: 'boolean', description: 'Replace the existing value.' },
       submit: { type: 'boolean', description: 'Press Enter afterwards.' },
     }, ['text']),
-    async run(args) {
-      const tabId = await tabOf(args);
+    async run(args, ctx) {
+      const tabId = await tabOf(args, ctx);
       if (args.ref != null) {
         const done = await cdp.evalFn(tabId, pageFocus, args.ref, args.text, !!args.clear);
         if (done) return done;
       }
+      await recheck(ctx, tabId);
       if (args.text) await cdp.send(tabId, 'Input.insertText', { text: args.text });
       else if (args.clear) await pressKey(tabId, 'Delete');
-      if (args.submit) { await pressKey(tabId, 'Enter'); await sleep(350); }
+      if (args.submit) { await recheck(ctx, tabId); await pressKey(tabId, 'Enter'); await sleep(350); }
       return `Typed ${args.text.length} chars${args.submit ? ' and pressed Enter' : ''}.`;
     },
   },
@@ -390,42 +420,42 @@ export const TOOLS = [
     name: 'press_key', risk: 'act',
     description: 'Press a key or shortcut in a tab, e.g. "Enter", "Escape", "ArrowDown", "PageDown", "Control+a", "Meta+k".',
     parameters: obj({ key: { type: 'string' }, tabId: TAB }, ['key']),
-    async run(args) { await pressKey(await tabOf(args), args.key); return `Pressed ${args.key}.`; },
+    async run(args, ctx) { await pressKey(await tabOf(args, ctx), args.key); return `Pressed ${args.key}.`; },
   },
   {
     name: 'page_js', risk: 'code',
     description: 'Run JavaScript inside a web page (main world, page CSP bypassed). `code` is the body of an async function: use `return` to give back a JSON-serializable value. Good for extraction, scrolling, custom DOM work and calling in-page APIs.',
     parameters: obj({ code: { type: 'string' }, tabId: TAB }, ['code']),
-    async run(args) {
-      const v = await cdp.evaluate(await tabOf(args), `(async () => {\n${args.code}\n})()`);
+    async run(args, ctx) {
+      const v = await cdp.evaluate(await tabOf(args, ctx), `(async () => {\n${args.code}\n})()`);
       return v === undefined ? 'undefined' : v;
     },
   },
   {
     name: 'browser_js', risk: 'code',
-    description: `Run JavaScript in the extension context to control the browser itself: tabs, windows, tab groups, bookmarks, history, downloads, sessions, scripting. \`code\` is the body of an async function; \`return\` a JSON-serializable value. ${SANDBOX_API}`,
+    description: `Run JavaScript in the extension context to control the browser itself: tabs, windows, tab groups, bookmarks, history, downloads. Use pageEval for page scripts. Tab changes may require approval. \`code\` is the body of an async function; \`return\` a JSON-serializable value. ${SANDBOX_API}`,
     parameters: obj({ code: { type: 'string' }, timeoutMs: { type: 'integer', description: 'Default 60000.' } }, ['code']),
     async run(args, ctx) {
-      return sandboxResult(await runInSandbox(args.code, {}, { timeoutMs: args.timeoutMs || 60000, signal: ctx.signal }));
+      return sandboxResult(await runInSandbox(args.code, {}, scriptOptions(ctx, args.timeoutMs || 60000)));
     },
   },
   {
     name: 'cdp', risk: 'code',
     description: 'Send a raw Chrome DevTools Protocol command to a tab (e.g. Page.printToPDF, Network.getCookies, Emulation.setDeviceMetricsOverride, Input.dispatchMouseEvent, Accessibility.getFullAXTree).',
     parameters: obj({ method: { type: 'string' }, params: { type: 'object' }, tabId: TAB }, ['method']),
-    async run(args) { return cdp.send(await tabOf(args), args.method, args.params || {}); },
+    async run(args, ctx) { checkProtocol(args.method); return cdp.send(await tabOf(args, ctx), args.method, args.params || {}); },
   },
   {
     name: 'webmcp_list_tools', risk: 'read',
     description: 'List the WebMCP tools the current page itself exposes to agents (navigator.modelContext). Prefer these over clicking when a page offers them.',
     parameters: obj({ tabId: TAB }),
-    async run(args) { return cdp.evalFn(await tabOf(args), webmcpList); },
+    async run(args, ctx) { return cdp.evalFn(await tabOf(args, ctx), webmcpList); },
   },
   {
     name: 'webmcp_call_tool', risk: 'act',
     description: 'Call a WebMCP tool exposed by the page (see webmcp_list_tools).',
     parameters: obj({ name: { type: 'string' }, arguments: { type: 'object' }, tabId: TAB }, ['name']),
-    async run(args) { return cdp.evalFn(await tabOf(args), webmcpCall, args.name, args.arguments || {}); },
+    async run(args, ctx) { return cdp.evalFn(await tabOf(args, ctx), webmcpCall, args.name, args.arguments || {}); },
   },
   {
     name: 'skill_list', risk: 'read',
@@ -467,7 +497,7 @@ export const TOOLS = [
       const s = await getSkill(a.name);
       if (!s) throw new Error(`No skill named ${a.name}`);
       if (!s.code) throw new Error(`Skill ${s.name} has no code; follow its instructions instead:\n${s.instructions}`);
-      const r = await runInSandbox(s.code, a.args || {}, { timeoutMs: a.timeoutMs || 120000, signal: ctx.signal });
+      const r = await runInSandbox(s.code, a.args || {}, scriptOptions(ctx, a.timeoutMs || 120000));
       await bumpSkillRuns(s.name);
       return sandboxResult(r);
     },
