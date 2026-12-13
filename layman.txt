@@ -1,77 +1,59 @@
 WHAT IS WALLYCAN?
 
-WallyCan is an AI assistant that lives in a panel at the side of your Chrome
-browser. You type what you want in plain English, and it does the work in the
-browser for you: opening pages, clicking, filling in forms, reading what is on
-screen, and reporting back.
-
-Think of it as a helper sitting next to you who can use your browser while you
-watch.
+WallyCan is an assistant in a side panel in Chrome. You tell it what you
+want to do, and it can read pages, click buttons, type and open tabs while
+you watch. Keep the panel open while it works.
 
 
-WHAT CAN IT DO?
+WHAT CAN I ASK IT TO DO?
 
-- Do things on websites for you. "Find the cheapest flight on this page", "fill
-  in this form with my details", "collect the prices from these five tabs".
+- “Compare the return policies on these two pages.”
+- “Find the tabs I have open twice. Show me the list before closing any.”
+- “Remember that I prefer distances in kilometres.”
+- “Make a small calculator for splitting a dinner bill and save it.”
 
-- Remember things. It keeps notes about you and your preferences, so you don't
-  have to repeat yourself in every conversation.
-
-- Learn routines. When it works out how to do a task, it can save the steps as
-  a "skill" and reuse them next time instead of starting from scratch.
-
-- Look back. It can search your earlier conversations with it.
-
-- Build small tools. It can make little on-screen gadgets ("widgets"), such as
-  a chart or a calculator, and keep them for later.
-
-- Change itself. This is the unusual part: you can ask it to add a feature or
-  change how it looks, and it rewrites its own program to do so.
+You can save the steps of a repeated task as a skill. You can also ask
+WallyCan to change its own appearance or add a feature to the panel.
 
 
-WHERE DOES THE "BRAIN" COME FROM?
+WHICH AI DOES IT USE?
 
-WallyCan is not an AI itself. It is the body: the hands and eyes in the
-browser. The thinking is done by an AI model that you choose and connect:
-
-- one running on your own computer (private, free, but usually less clever), or
-- one from an online service (cleverer, but you pay per use and your requests
-  travel over the internet to that service).
-
-You can switch between models at any time.
+You choose the AI model. It can run on your computer or at an online
+provider that may charge per request. It needs to support tool calls so
+it can ask WallyCan to do things in the browser.
 
 
-WHERE IS MY DATA?
+WHAT CAN IT SEE AND DO?
 
-Everything WallyCan stores (conversations, notes, skills, settings) is kept
-inside your own browser on your own computer. Nothing is stored on a WallyCan
-server, because there isn't one. The only thing that leaves your computer is
-what gets sent to the AI model, and only if you chose an online one.
+WallyCan works in the browser where you are signed in. It can act on
+your accounts. It asks before working on a tab you already have open,
+but it can list tab titles and web addresses without asking. Some actions,
+including clicks and typing, can happen automatically.
 
-You can download all of it as a single file at any time, as a backup or to move
-it to another computer.
-
-
-WHAT IF IT BREAKS ITSELF?
-
-Because it can rewrite its own program, it could make a mistake that stops it
-working. Three safeguards deal with that:
-
-1. A fixed core that it cannot touch. This part starts the app and can always
-   repair it.
-
-2. A history of every change. Every version of the program is saved, like
-   "undo" that goes all the way back. Any earlier version can be restored with
-   one click.
-
-3. Recovery mode. If the app fails to start, or whenever you ask for it, a
-   plain repair screen appears with buttons for "go back to the last version
-   that worked" and "reset to the original". Your conversations and notes are
-   not affected by any of this; only the program is rolled back.
+Try it first in a separate Chrome profile with public pages. Review the
+controls under Settings → Tools and read approval requests carefully.
+A website can try to trick an assistant into doing something you did
+not ask for.
 
 
-IN ONE SENTENCE
+WHERE DOES MY DATA GO?
 
-WallyCan is a private, do-it-for-me assistant for your web browser that
-remembers, learns routines, can improve its own program on request, and can
-always be put back the way it was.
+WallyCan saves chats, notes, skills and settings in your browser. There
+is no WallyCan server. Your chosen model receives messages and can also
+receive saved notes, web addresses, page text and screenshots. Websites,
+search engines and other services you use receive their own requests,
+even when the model runs on your computer.
+
+WallyCan saves provider keys in the browser without encrypting them.
+Settings → Your data lets you download a backup. It leaves out the keys
+in your provider settings by default. Keep the backup private because
+it still contains chats and notes.
+
+
+WHAT IF A CHANGE BREAKS THE PANEL?
+
+WallyCan tries a new version before switching to it. If the panel stops
+working, right-click the WallyCan toolbar icon and choose Recovery mode.
+You can restore the last working version or reset the code to the version
+that came with the extension. Either choice keeps your saved chats and
+notes. Restoring the panel cannot undo actions already taken on websites.

@@ -1,129 +1,99 @@
 # WallyCan
 
-An AI agent that lives in Chrome's side panel and controls the browser directly. No companion app, no build step, no dependencies, no telemetry. Everything it stores stays in the browser's private file system (OPFS).
+WallyCan is a Chrome extension that lets an AI model work in your browser. Ask it to compare pages, fill out a form, or turn a repeated task into a reusable skill. It can also build interactive widgets and change its own side panel, with version history and a separate recovery screen.
 
-## Install
+Bring an OpenRouter key or an OpenAI-compatible server, including a model running on your computer. The extension needs no build step, companion app, or WallyCan account.
 
-1. Open `chrome://extensions`, turn on **Developer mode**.
-2. **Load unpacked** → choose this folder.
-3. Click the WallyCan toolbar icon (or `Ctrl/Cmd+Shift+Y`) to open the side panel.
-4. **Settings → Providers**: paste an OpenRouter key, or point the OpenAI-compatible provider at any server (`https://api.openai.com/v1`, `http://localhost:11434/v1` for Ollama, LM Studio, vLLM, …). Then pick a model from the button under the message box.
+[Quick start](#quick-start) · [Permissions and privacy](#permissions-and-privacy) · [Backup and recovery](#backup-and-recovery) · [Development](DEVELOPMENT.md) · [Plain-language overview](layman.txt)
 
-Use a model that supports tool calling.
+> **Before you install**
+>
+> WallyCan can use your signed-in sessions, read pages, click buttons and run code. Some tools act without asking. Start in a separate Chrome profile with non-sensitive pages and review **Settings → Tools** before your first task.
 
-## What it does
+## Quick start
 
-| | |
-|---|---|
-| **Chat** | Streaming Markdown including tables and quotes, with expandable reasoning, tool cards and approval prompts. |
-| **Trajectory** | Every model turn, tool call, approval and error of a conversation, with timings and token counts. Downloadable as JSON. |
-| **Conversations** | Saved automatically; search, reopen, delete from the ☰ drawer. |
-| **Skills** | Procedures the agent saves after working out a repeatable task (instructions + optional runnable code). Listed to the agent at the start of each run; editable, importable, exportable. |
-| **Memory** | Durable facts the agent chooses to remember (who you are, preferences, corrections, projects, where things live). Shown to it at the start of every chat; you can read, edit, add and delete entries. Can be switched off in Settings → Agent. |
-| **Past conversations** | The agent can list and search earlier chats by text or date (`conversations_search`, `conversation_read`). |
-| **Settings** | Providers, per-tool permissions (Allow / Ask first / Off), MCP servers, WebMCP, data export/import. |
+1. Use desktop Chrome 122 or newer. Clone the repository or extract the extension ZIP into a folder you can keep. Find the folder containing `manifest.json`.
+2. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked** and select that folder.
+3. Open WallyCan from the Extensions menu or press **Ctrl+Shift+Y** (**Cmd+Shift+Y** on macOS).
+4. Under **Settings → Providers**, configure one of the options below. **Test connection** requests the server’s list of models.
+5. Return to **Chat**, click **Choose a model** below the message box and select your provider and model. If listing is unavailable, enter the model ID and choose **Use**.
 
-## Working in multiple chats
+| Provider | What to enter |
+| --- | --- |
+| OpenRouter | Your [OpenRouter API key](https://openrouter.ai/keys) |
+| Local server | The OpenAI-compatible base URL, such as `http://localhost:11434/v1` for Ollama. Start the server and make a model available first. |
+| Hosted OpenAI-compatible server | The base URL, such as `https://api.openai.com/v1`, and the provider’s API key |
 
-Use **＋** to start another chat while a turn is running. The **☰** drawer lists running chats first and shows which ones are paused or need approval. Each run keeps its model, draft and approval prompts separate. Switch away from an unsent chat and it appears as a **Draft** in the drawer. Keep the panel open. Closing or reloading it ends in-memory runs and clears pending input.
+Choose a model that supports **streaming Chat Completions and tool calls**. For screenshots or pasted images, use a vision model. Hosted providers may charge for each request.
 
-At rest the composer shows **Send**. During a turn it shows **Pause** and **Stop**. Type a follow-up or attach an image while the turn is running or paused to reveal **Steer** and **Queue**.
+Try a first task on a public page. Open [Example Domain](https://example.com/) and ask *“What’s the heading on this tab, and where does its link go? Don’t follow it.”* Review the tab access prompt. Open **Trajectory** to see which tools ran, their results and any reported token usage.
 
-- **Pause** holds model output and the next tool or browser action. **Resume** continues. Work already dispatched to a page, provider or external service can finish while paused.
-- **Steer** interrupts the active tool, skips remaining calls from the old plan and inserts your correction before the next model step. If paused, resume when ready.
-- **Queue** or Enter sends a follow-up after the current turn. Remove pending messages above the input. **Stop** cancels this run and its pending messages.
-- **Retry** below a failed model request keeps previous tool results and discards any partial reply. Queued messages stay on hold until the retry succeeds or you remove them.
+## Working in the side panel
 
-Independent navigation opens inactive tabs grouped by conversation. The agent can list, select and close its own tabs with `agent_tabs`. Page tools, browser scripts and runnable skills check tab ownership and reject actions on another chat’s working tabs or a working tab you’re viewing. To work on an existing user page, ask about that tab or form and approve access for the turn. A URL change requires fresh approval. Group ownership lasts for the panel session. Site popups and code already running on a page can still affect focus.
+| View | What you can do |
+| --- | --- |
+| **Chat** | Send text, paste or drop up to four images, and expand tool calls or reasoning when the model provides it. Use **☰** to find saved conversations. |
+| **Trajectory** | Inspect model requests, approvals, timing, usage and errors. Download the event log or conversation as JSON. |
+| **Widgets** | Reopen interactive HTML tools saved from chats. Try *“Build a unit converter for baking temperatures and save it as a widget.”* |
+| **Skills** | Edit, import or export procedures with optional JavaScript. Try *“Save those comparison steps as a skill.”* |
+| **Memory** | Review, change or delete notes used across chats. The agent can also search past conversations separately. |
+| **Settings** | Choose providers, set tool permissions, manage MCP servers, back up data or open recovery mode. |
 
-## Web search
+### Multiple chats and tabs
 
-`web_search` accepts a `query` and an optional `engine` (`google` by default, `duckduckgo` or `brave`). Chrome opens the results in a background tab, filters navigation and duplicates, and collects up to eight visible titles, domains and short snippets. The built-in `search-results` reader ranks them by number in a separate model request with a 48-token output limit. It receives no chat history, memory or tools. WallyCan adds the original links locally and sends the chat up to five results in a short list plus the tab ID.
+Press **＋** while a task runs to start another chat. The **☰** drawer shows running chats, approval requests and unsent drafts. Each run keeps its own model and pending messages. **Keep the panel open.** Closing or reloading it stops runs and can discard drafts and queued messages. Saved conversations remain available.
 
-If the reader takes longer than nine seconds or fails, WallyCan uses page order. Page loading has its own 15-second limit. Consent pages or challenges may block results. **Trajectory → Search reader** shows page and reader timings, fallback reasons and provider token counts when available. Those counts cover the reader request only.
+WallyCan opens new working tabs in a background group for each conversation. Page tools check which chat owns a tab and decline to act on a working tab while you’re viewing it. Switch away to let the chat use it again. To work on an existing tab, ask for that page explicitly. Page access needs approval for the turn and again if the URL changes. Tab ownership lasts for the panel session.
 
-The upgrade preserves edited or deleted search skills. Custom reader instructions receive a compact version of the previous JSON format with links and snippets, with a 320-token response limit.
+- **Pause** holds streamed output and new actions. **Resume** continues. A request already sent to a site or provider can still finish.
+- Type a follow-up to reveal **Steer** and **Queue**. Steer interrupts the current plan. Queue or Enter sends the message after the current turn.
+- **Stop** cancels the run and clears pending messages. **Retry** after a failed model request preserves completed tool results and discards the partial answer. Queued messages wait for a successful retry.
 
-## Architecture: a thin host and a self-modifiable app
+### Search and integrations
 
-```
-panel.html + host/     immutable host: bootstrap, supervisor, bridge, versions, recovery
-app.html + app-boot.js loader inside the sandboxed app frame
-runner.html + runner.js sandbox for model-written code (browser_js, skill code)
-app/                   factory copy of the app (UI, agent loop, tools, prompts, styles)
-```
+Web search opens Google by default. Ask for DuckDuckGo or Brave to switch engines. A separate request to your model ranks visible results without the rest of the conversation, memory or tools. The built-in reader returns up to five links. If it times out, WallyCan uses page order. Consent screens, redirects and challenges can prevent results. See **Trajectory → Search reader** for details.
 
-MV3 forbids extension pages from running code that is not in the package, with one exception: a manifest **sandbox page**. So the app does not run in the extension page at all:
+Under **Settings → MCP**, add a remote [Model Context Protocol](https://modelcontextprotocol.io/) server using Streamable HTTP and optional headers. OAuth sign-in is unsupported. WebMCP detection is enabled by default and lets WallyCan discover tools that websites expose through `navigator.modelContext`.
 
-1. **Bootstrap** (`host/boot.js`). On first run the packaged `app/` is unpacked into OPFS (`app/`) and recorded as the first version. On later runs nothing is unpacked; the app is loaded from OPFS.
-2. **Load**. The host reads the files from OPFS and hands them to a sandboxed frame, where `app-boot.js` turns them into ES modules (blob URLs behind an import map) and runs `js/app.js`. The sandbox has no `chrome.*`, storage or cross-origin network of its own; everything goes through `HOST.rpc()` to the host (`host/bridge.js`).
-3. **Supervise**. The app must report ready within 10 s. If it does not, the failed tree is saved as a version, the last working version is restored and started; if that fails too, recovery mode opens.
-4. **Self-modification**. The agent edits files under `app/` in OPFS (`code_read`, `code_edit`, `code_write`, `code_diff`, …) and calls `app_reload`. The new code starts in a second, hidden frame while the old one keeps running. Healthy → it is committed as a version, swapped in, and the same conversation, view and draft are restored and the agent run continues. Not healthy → the frame is discarded and the still-running agent gets the error as a tool result.
-5. **Versions** (`host/vcs.js`). A small git-like store in OPFS: content-addressed blobs, trees and commits, with `HEAD`, `good` (last version that started) and `upstream` (factory). Log, diff, restore; restoring adds a commit, so nothing is ever lost.
-6. **Recovery mode** (`host/recovery.js`). Part of the host, so it works whatever state the app code is in: restore any version, reset code to factory, download everything, restore from a backup zip, and a minimal repair assistant that can read/edit the app files and test-start them. Open it from Settings → App code, by right-clicking the toolbar icon, or at `panel.html#recovery`.
+## Permissions and privacy
 
-Styles: `app/css/user.css` is loaded after `app.css`; the agent is told to put restyling there.
+WallyCan stores chats, memory, widgets, skills, settings and app versions in the extension’s private file system in your Chrome profile. There is no WallyCan backend or built-in analytics. **Your model and the services you use can receive browser data.**
 
-**Extension updates.** After a turn finishes, click **Reload** for WallyCan in `chrome://extensions` and reopen the panel. There is no need to uninstall. If the app files still match the previous release, including after a factory reset, they update automatically.
+- **Model requests** include chat context, custom instructions, the active tab ID and lists of available skills and widgets. With memory enabled, requests also include saved notes or their index. Tool results can include URLs, page text, screenshots, past chats and other sensitive data.
+- **Tab access** and **tab listing** are separate. By default, `tabs_list` can return titles and URLs across windows without a page access prompt. Set it to **Ask first** or **Off** to limit this tool.
+- **Other connections** include sites you visit, search engines, enabled MCP servers and requests made by scripts or widgets. Optional Google-hosted fonts load when selected. Using a local model still allows those connections.
+- **Credentials** are stored unencrypted in the browser profile. Treat backups, trajectories, imported skills and custom app code as sensitive. Only load code and backups you trust.
 
-If you customized the app code, a **Using local code** notice at the top of the panel offers the new version. Expand it and select **Use update** to save the current code in version history and restart with the packaged app. Saved conversations, settings and skills stay in place. To keep your customizations active, select **Keep local code** and ask WallyCan to merge the factory changes.
+The extension requests broad site and browser permissions for page control, scripts, tab groups, bookmarks, history, downloads and session data. Chrome may display a debugging banner during page interaction. Internal Chrome pages and the Chrome Web Store are restricted. Page snapshots cover open shadow DOM and omit iframe contents.
 
-**Developing.** After adding or removing files under `app/`, run `node scripts/files.mjs` to regenerate `app/files.json`. Reload the extension to pick up code changes. A clean local version listed in `host/supersedes.json` updates automatically because the packaged app already incorporates its changes.
+**Settings → Tools** offers **Allow**, **Ask first** and **Off** per tool. Browser and page scripts, runnable skills, raw debugger commands, app code changes and remote MCP tool calls ask by default. Other tools, including clicks, typing, search, widgets and page-provided WebMCP calls, can run automatically. Read each approval carefully. A page can contain instructions designed to mislead a model. Approved scripts and modified app code can exercise broad browser access.
 
-**Self-observation.** The agent can see itself with `app_logs` (console and uncaught errors of the app frame), `app_js` (run code in its own interface), `fs_list` / `fs_read` (its stored files, API keys redacted) and `host_read` (the immutable host source and the rpc kinds it answers).
+The **Ask for every action** preset leaves read tools such as `tabs_list` unchanged. Review those separately. **Always in this chat** approves future calls to that tool in the conversation. App edits and tab access prompts do not offer this shortcut.
 
-**Things to know.**
-- The sandbox is a way to run mutable code, not a security boundary: the app has the same access to the browser as before. Self-modifying tools always ask, show the change, and have no "always allow".
-- This works as a packed extension, but the Chrome Web Store's rule that all logic ships in the package makes a self-modifying extension unlikely to pass review. Self-distribution is unaffected.
+**Settings → Agent** controls long-term memory and screenshot sharing. Turning memory off skips memory prompts and tools for new runs. It leaves saved notes, conversation search and other file tools available. Turning screenshot sharing off still lets you attach images yourself.
 
-### How it controls the browser
+## Backup and recovery
 
-- `browser_js` runs model-written JavaScript in a sandboxed frame (`runner.html`). The host (`host/coderunner.js`) routes tab and page operations through the initiating chat (`app/js/worktabs.js`). Scripts can query windows and tabs, create background tabs, and request approval to move, close or group tabs. Direct window focus and tab activation are disabled.
-- `page_js`, `click`, `type_text`, `press_key`, `screenshot`, `cdp` go through the DevTools Protocol (`chrome.debugger`), so they work on pages with strict CSP and produce trusted input events. Chrome shows its "debugging this browser" bar while a run is active.
-- `page_snapshot` / `read_page` give the model a compact text view of a page with `[ref]` handles.
-- **WebMCP**: tools that pages register through `navigator.modelContext` are recorded by a small page script and exposed via `webmcp_list_tools` / `webmcp_call_tool`.
-- **MCP**: remote servers over Streamable HTTP (header auth; no OAuth).
+Use **Settings → Your data → Download everything (.zip)** before moving folders, removing the extension or trying major changes. The default backup includes app code and version history. It omits the model cache and blanks provider keys, extra headers and MCP headers in settings. Anything pasted into chats, notes, URLs or code can remain in the ZIP.
 
-### Memory and built-in skills
+**Import .zip** merges data and can replace matching records and settings. To restore the app code and its history from a trusted backup, use recovery mode.
 
-Memory follows the two-layer pattern used by current assistants: a small set of deliberately saved notes that is always in context, plus on-demand search over full conversation history. Notes are typed (`user`, `feedback`, `project`, `reference`), one topic per file. While memory is small (under ~6,000 characters) the whole text goes into the prompt; beyond that only a name/description index does, and the agent opens entries with `memory_read`.
+- **Update an unpacked install** by replacing the extension files in the same folder, clicking **Reload** in `chrome://extensions` and reopening the panel. Wait for active chats to finish first.
+- **Keep customizations** by choosing **Keep local code** when the **Using local code** notice appears. Ask WallyCan to merge the packaged changes when ready. **Use update** saves the current code in history and restarts with the packaged version. Unmodified installations update automatically.
+- **Repair a broken panel** by right-clicking the toolbar icon and choosing **Recovery mode**. Try **Restore last working version** or **Reset code to factory**. Both change the app code and keep saved chats and settings. You can also open recovery from **Settings → App code**.
 
-Four skills are installed on first run and are ordinary, editable skills: `search-results` (read a web search page), `using-memory` (what to save, what not to, how to keep it correct, how to recall past chats) `creating-skills` (when a procedure deserves a skill, how to structure, parameterize and test it), and `modifying-yourself` (file layout, the edit → diff → reload → verify loop, and the rules that keep it from breaking itself). Delete them and they stay deleted.
+## Development
 
-### Permissions and safety
+The source tree loads directly in Chrome. With Node.js 24 or newer, run the following from the repo root.
 
-Tools that run arbitrary code (`browser_js`, `page_js`, `cdp`, `skill_run`), tools that change the app's own code, and MCP tools ask before running by default; "Always in this chat" removes the friction for a conversation, and Settings → Tools changes the defaults. The agent acts with your logged-in sessions, and web pages can contain text written to manipulate an agent — keep "Ask first" on for anything you would not want run unattended.
-
-API keys are stored unencrypted in OPFS on this device. Exports leave them out unless you tick the box.
-
-## Data layout (OPFS)
-
-```
-settings.json
-conversations/<id>.json     messages + trajectory + usage
-index/conversations.json    list for the drawer (rebuilt if missing)
-skills/<name>.json
-memory/<name>.md             one markdown file per memory, with frontmatter
-session.json                what to restore after the app reloads itself
-app/                        the app's code (working tree)
-vcs/objects/…, vcs/refs.json  its version history
-cache/models-<provider>.json
+```sh
+node scripts/files.mjs --check
+node tests/run.mjs
+node tests/smoke.mjs "/path/to/chrome-for-testing"
 ```
 
-**Settings → Your data → Download everything** produces a zip of the above (minus cache), including the app code and its history unless you untick it; **Import .zip** merges data back. Code is only restored from a zip in recovery mode.
+See the [developer guide](DEVELOPMENT.md) for the host and app architecture, storage layout, browser tests and release packaging.
 
-## Tests
+## License
 
-```
-node tests/run.mjs                       # pure modules: zip, search, diff, markdown, message prep
-node tests/smoke.mjs <chromium binary>   # loads the extension, drives the real panel against a fake model server
-```
-
-The smoke test needs a Chromium / Chrome for Testing build (branded Chrome ignores `--load-extension`).
-
-## Known limits
-
-- `page_snapshot` covers open shadow DOM but not iframes (use `page_js` / `cdp` there).
-- `chrome://` pages and the Chrome Web Store cannot be inspected.
-- A run stops if the side panel is closed; the conversation up to that point is saved.
-- No automatic context compaction beyond trimming old tool output and screenshots.
+[BSD 3-Clause](LICENSE) © 2026 Jagtesh Chadha.
