@@ -156,12 +156,12 @@ export function renderSettings(view, { onChange }) {
     section('Appearance',
       h('label', null, 'Conversation font',
         fontSelect,
-        h('span', { class: 'small muted' }, 'Font used for the chat and trajectory views. Switch and look at an open conversation to compare. Codes and other monospace text keep their own font.'))),
+        h('span', { class: 'small muted' }, 'Applies to Chat and Trajectory. Google Sans, Roboto, Inter and Noto Sans load from Google.'))),
 
     section('Providers',
       s.providers.map(providerCard),
       h('button', { onclick: addProvider }, '+ Add OpenAI-compatible server'),
-      h('p', { class: 'small muted' }, 'Works with any server that speaks the OpenAI chat completions API: OpenAI, Ollama, LM Studio, vLLM, llama.cpp, LiteLLM, Groq, Together and others. Keys are stored only on this device.')),
+      h('p', { class: 'small muted' }, 'Choose a model that supports streaming and tool calls. Your provider receives messages, tool results and enabled memory. WallyCan stores keys and headers unencrypted in this browser profile.')),
 
     section('Agent',
       h('label', null, 'Custom instructions', bind(s, 'customInstructions', h('textarea', { rows: 3, placeholder: 'Anything the agent should always know or do.' }))),
@@ -174,7 +174,7 @@ export function renderSettings(view, { onChange }) {
       h('label', { class: 'check' }, bind(s, 'detachAfterRun', h('input', { type: 'checkbox' })), 'Detach the debugger when a run ends (hides Chrome’s “debugging this browser” bar)')),
 
     section('Tools',
-      h('p', { class: 'small muted' }, '“Ask first” shows an approval card before the tool runs. By default, tools that run code ask; everything else is allowed.'),
+      h('p', { class: 'small muted' }, 'Browser scripts, app edits and remote MCP calls ask first by default. Other tools can act automatically, including listing tab titles and URLs, clicking and typing. Set individual tools to Ask first or Off below.'),
       h('div', { class: 'row' },
         h('button', { onclick: () => preset('ask') }, 'Ask for every action'),
         h('button', { onclick: () => { s.tools = {}; saveSettings(); again(); } }, 'Defaults'),
@@ -194,8 +194,8 @@ export function renderSettings(view, { onChange }) {
       h('button', { onclick: () => { s.mcpServers.push({ id: uid(), name: 'server', url: '', headers: '', enabled: true }); saveSettings(); again(); } }, '+ Add MCP server')),
 
     section('Your data',
-      h('p', { class: 'small muted' }, 'Conversations, trajectories, skills, memory and settings live in this browser’s private file system (OPFS). Nothing is sent anywhere except to the model provider you choose. ', usage),
-      h('label', { class: 'check' }, includeSecrets, 'Include API keys and MCP headers in the export'),
+      h('p', { class: 'small muted' }, 'WallyCan saves chats, skills, widgets, memory and settings in this browser profile. Searches, websites and connected services receive requests as you use them. Backups can contain sensitive chat and page data. ', usage),
+      h('label', { class: 'check' }, includeSecrets, 'Include provider keys, extra headers and MCP headers in the export'),
       h('label', { class: 'check' }, includeCode, 'Include the app’s own code and its version history'),
       h('div', { class: 'row' },
         h('button', { class: 'primary', onclick: doExport }, 'Download everything (.zip)'),

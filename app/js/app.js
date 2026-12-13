@@ -33,8 +33,8 @@ function welcome() {
   return h('div', { class: 'welcome' },
     h('h2', null, 'What should we do?'),
     h('p', { class: 'muted' }, 'WallyCan works in this browser: it can read pages, click and type, manage tabs, and save what it learns as skills.'),
-    !hasModel && h('p', { class: 'notice' }, 'No model selected yet. Add an API key under ',
-      h('button', { class: 'link', onclick: () => show('settings') }, 'Settings'), ', then pick a model below.'),
+    !hasModel && h('p', { class: 'notice' }, 'Add a provider key or connect a local server in ',
+      h('button', { class: 'link', onclick: () => show('settings') }, 'Settings'), ', then pick a model below. Your model receives chat messages and tool results.'),
     h('div', { class: 'suggest' }, SUGGESTIONS.map((s) => h('button', { onclick: () => { input.value = s; input.focus(); autosize(); } }, s))));
 }
 

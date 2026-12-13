@@ -448,6 +448,9 @@ try {
   console.log('✓ conversation list, text search, date filter, read');
 
   const second = seen.bodies[1];
+  const initial = seen.bodies[0].messages[0].content;
+  assert.match(initial, new RegExp('^Active tab ID: ' + tabId + '$', 'm'));
+  assert.ok(!initial.includes(base) && !initial.includes('Test page'), 'omit the active tab URL and title from the initial prompt');
   assert.equal(second.messages[0].role, 'system');
   assert.ok(second.messages[0].content.includes('count-tabs (runnable): Counts tabs'), 'skills listed in system prompt');
   assert.ok(second.tools.some((t) => t.function.name === 'browser_js'));

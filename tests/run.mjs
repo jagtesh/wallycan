@@ -131,6 +131,34 @@ const { md } = await import('../app/js/dom.js');
   }
 }
 const { prepareMessages } = await import('../app/js/agent.js');
+// A run keeps the tool list it advertised to the model. Revocation must still take effect.
+{
+  const { S, newConv } = await import('../app/js/state.js');
+  const { AgentRun } = await import('../app/js/agent.js');
+  const original = S.settings;
+  try {
+    S.settings = { current: {}, tools: { example: 'ask' }, memory: true };
+    let calls = 0;
+    const tool = { name: 'example', risk: 'act', run: () => ++calls };
+    const run = new AgentRun(newConv(), { approve: async () => {
+      S.settings.tools.example = 'off';
+      return 'once';
+    } });
+    const execute = () => run.execute({ id: 'test', function: { name: tool.name } }, new Map([[tool.name, tool]]), 1, []);
+    assert.match((await execute()).content, /disabled in Settings/);
+    assert.match((await execute()).content, /disabled in Settings/);
+    S.settings.tools.example = 'auto';
+    tool.group = 'memory';
+    S.settings.memory = false;
+    assert.match((await execute()).content, /disabled in Settings/);
+    assert.equal(calls, 0);
+    S.settings.memory = true;
+    await execute();
+    assert.equal(calls, 1);
+  } finally {
+    S.settings = original;
+  }
+}
 {
   const img = (n) => ({ role: 'user', _synthetic: true, content: [{ type: 'text', text: 't' }, { type: 'image_url', image_url: { url: `data:${n}` } }] });
   const msgs = [

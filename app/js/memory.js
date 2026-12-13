@@ -12,8 +12,8 @@ const TYPE_HELP = {
 export async function renderMemory(view) {
   const mems = await listMemories();
   view.replaceChildren(h('div', { class: 'page' },
-    h('p', { class: 'muted' }, 'What the agent has chosen to remember about you and how you like things done. It reads this at the start of every chat. Everything here is yours to edit or delete, and it never leaves this browser except as part of the prompt sent to your model.'),
-    !S.settings.memory && h('p', { class: 'notice' }, 'Memory is turned off in Settings → Agent, so the agent cannot see or change these.'),
+    h('p', { class: 'muted' }, 'You can edit or delete these notes. When memory is on, WallyCan sends them to your model at the start of a run. For large collections it sends an index and reads notes as needed.'),
+    !S.settings.memory && h('p', { class: 'notice' }, 'Memory is off in Settings → Agent. New runs skip the memory prompt and memory tools. Saved notes and past chats remain on this device.'),
     h('div', { class: 'row' },
       h('button', { class: 'primary', onclick: () => edit(view, null) }, 'Add memory'),
       h('button', { disabled: !mems.length, onclick: () => download('wallycan-memory.md', mems.map(formatMemory).join('\n'), 'text/markdown') }, 'Export all')),

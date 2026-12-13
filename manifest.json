@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "WallyCan",
   "version": "0.4.2",
-  "description": "An AI agent in your side panel that controls the browser directly, learns reusable skills, and keeps all data local.",
+  "description": "Use your own AI model in Chrome’s side panel to search the web, work across tabs, and save reusable skills.",
   "minimum_chrome_version": "122",
   "icons": {
     "16": "icons/16.png",

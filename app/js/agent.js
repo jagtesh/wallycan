@@ -11,15 +11,17 @@ import { info as HOST_INFO } from './host.js';
 const KEEP_IMAGES = 2;
 const alwaysAllowed = new Map(); // convId → Set(toolName)
 
+function currentMode(tool) {
+  if (tool.group === 'memory' && !S.settings.memory) return 'off';
+  return toolMode(S.settings, tool);
+}
+
 async function systemPrompt() {
   const s = S.settings;
   const skills = await listSkills();
   const widgets = await listWidgets();
-  let tabLine = 'unknown';
-  try {
-    const t = await chrome.tabs.get(await activeTabId());
-    tabLine = `id ${t.id} — ${t.title} — ${t.url}`;
-  } catch {}
+  // A page request only needs an ID. Keep titles and URLs out of unrelated prompts.
+  const tabId = await activeTabId().catch(() => 'unknown');
   return `You are WallyCan, an AI agent that lives in the side panel of the user's own Chrome browser. Through your tools you see and control this real browser: the user's actual tabs, logged-in sessions, bookmarks and history.
 
 # Working in the browser
@@ -59,7 +61,7 @@ Your app (this interface, your tools, your prompts, your styles) is code stored 
 
 # Context
 Now: ${new Date().toString()}
-Active tab: ${tabLine}${s.customInstructions?.trim() ? `\n\n# User instructions\n${s.customInstructions.trim()}` : ''}`;
+Active tab ID: ${tabId}${s.customInstructions?.trim() ? `\n\n# User instructions\n${s.customInstructions.trim()}` : ''}`;
 }
 
 // ---------- context ----------
@@ -291,7 +293,7 @@ export class AgentRun {
 
     const mcp = await loadMcpTools(s.mcpServers, signal);
     for (const e of mcp.errors) { this.ui.onNotice(`MCP server unavailable — ${e}`); this.log('error', { error: `MCP: ${e}` }); }
-    const tools = [...TOOLS, ...mcp.tools].filter((t) => toolMode(s, t) !== 'off' && (s.memory || t.group !== 'memory'));
+    const tools = [...TOOLS, ...mcp.tools].filter((t) => currentMode(t) !== 'off');
     const byName = new Map(tools.map((t) => [t.name, t]));
     const specs = tools.map(toSpec);
     const system = { role: 'system', content: await systemPrompt() };
@@ -409,7 +411,9 @@ export class AgentRun {
     }
 
     if (this.steers.length) return fail('Skipped due to new user instructions.');
-    if (toolMode(s, tool) === 'ask' && !alwaysAllowed.get(this.conv.id)?.has(name)) {
+    const mode = currentMode(tool);
+    if (mode === 'off') return fail('disabled in Settings');
+    if (mode === 'ask' && !alwaysAllowed.get(this.conv.id)?.has(name)) {
       const answer = await this.ui.approve({ name, args, tool });
       this.log('approval', { step, name, answer });
       if (answer === 'deny') return fail('the user declined this action. Do not retry it; ask what they would like instead.');
@@ -422,6 +426,8 @@ export class AgentRun {
     try {
       await this.checkpoint();
       if (this.steers.length) return fail('Skipped due to new user instructions.');
+      // Settings can change while the run is paused or awaiting approval.
+      if (currentMode(tool) === 'off') return fail('disabled in Settings');
       this.action = new AbortController();
       const ctx = {
         run: this,
