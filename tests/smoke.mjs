@@ -1,17 +1,18 @@
 // End-to-end smoke test: loads the unpacked extension in a Chromium build, drives the real
 // side panel page over CDP against a fake OpenAI-compatible server.
-//   node tests/smoke.mjs /path/to/chromium-binary
+//   node tests/smoke.mjs /path/to/chromium-binary [unpacked-extension-directory]
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const root = process.argv[3] ? path.resolve(process.argv[3]) : fileURLToPath(new URL('../', import.meta.url));
+const { version } = JSON.parse(readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 const bin = process.argv[2];
-if (!bin) { console.error('usage: node tests/smoke.mjs <chromium binary>'); process.exit(2); }
+if (!bin) { console.error('usage: node tests/smoke.mjs <chromium binary> [extension directory]'); process.exit(2); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- fake model server + test page ----------
@@ -132,12 +133,14 @@ const base = `http://127.0.0.1:${server.address().port}`;
 
 // ---------- browser ----------
 const profile = mkdtempSync(path.join(tmpdir(), 'wallycan-smoke-'));
-const port = 9300 + Math.floor(Math.random() * 500);
+let port;
 const chrome = spawn(bin, [
-  '--headless=new', `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`,
+  '--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-port=0',
   `--disable-extensions-except=${root}`, `--load-extension=${root}`,
   '--no-first-run', '--no-default-browser-check', `${base}/page`,
 ], { stdio: 'ignore' });
+let launchError;
+chrome.on('error', (error) => { launchError = error; });
 
 const targets = async () => (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
 
@@ -164,6 +167,8 @@ function connect(wsUrl) {
 async function until(fn, what, ms = 15000) {
   const end = Date.now() + ms;
   for (;;) {
+    if (launchError) throw launchError;
+    if (chrome.exitCode !== null) throw new Error(`Browser exited with code ${chrome.exitCode} while waiting for ${what}`);
     const v = await fn().catch(() => null);
     if (v) return v;
     if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`);
@@ -173,6 +178,9 @@ async function until(fn, what, ms = 15000) {
 
 let failed = false;
 try {
+  port = await until(async () => parseInt(readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8'), 10), 'browser debugging port');
+  const browser = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
+  console.log(`Testing WallyCan ${version} on ${browser.Browser}`);
   // Chromium ships component extensions too; find ours by manifest name.
   const extId = await until(async () => {
     for (const t of (await targets()).filter((x) => x.type === 'service_worker')) {
@@ -210,8 +218,8 @@ try {
     return { log: await vcs.log(), status: await vcs.status(), files: (await fs.walk('app')).map((f) => f.path).sort() };
   })()`);
   assert.equal(boot.log.length, 1);
-  assert.equal(boot.log[0].message, 'Factory code v0.4.2');
-  assert.equal(await panel.evaluate('HOST.info.version'), '0.4.2');
+  assert.equal(boot.log[0].message, `Factory code v${version}`);
+  assert.equal(await panel.evaluate('HOST.info.version'), version);
   assert.deepEqual(boot.log[0].marks, ['HEAD', 'good', 'upstream']);
   assert.equal(boot.status.dirty, false);
   assert.ok(boot.files.includes('app/js/app.js') && boot.files.includes('app/css/user.css') && !boot.files.includes('app/files.json'));
@@ -932,7 +940,7 @@ try {
   await host.send('Page.navigate', {url: `chrome-extension://${extId}/panel.html`});
   panel = await attachApp('customized app');
   await until(() => host.evaluate(`!document.querySelector('#update').hidden`), 'host update prompt');
-  assert.match(await host.evaluate(`document.querySelector('#update summary').innerText`), /v0\.4\.2 available/);
+  assert.equal(await host.evaluate(`document.querySelector('#update-version').innerText`), `v${version}`);
   const beforeUpdate = await panel.evaluate(`__import('js/state.js').then(({S}) => S.index.map(c => c.id))`);
   assert.ok(beforeUpdate.length);
   await host.evaluate(`document.querySelector('#update summary').click(); document.querySelector('#use-update').click()`);

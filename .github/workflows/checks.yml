@@ -1,0 +1,35 @@
+name: Extension checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: node scripts/files.mjs --check
+      - run: node tests/run.mjs
+      - name: Package and unpack the committed extension
+        run: |
+          node scripts/package.mjs
+          unzip -q dist/wallycan-*.zip -d "$RUNNER_TEMP/wallycan"
+      - uses: browser-actions/setup-chrome@v2
+        id: chrome
+        with:
+          chrome-version: stable
+      - name: Test the unpacked release with a local model fixture
+        env:
+          CHROME: ${{ steps.chrome.outputs.chrome-path }}
+        run: node tests/smoke.mjs "$CHROME" "$RUNNER_TEMP/wallycan"
