@@ -138,7 +138,9 @@ let port;
 const chrome = spawn(bin, [
   '--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-port=0',
   `--disable-extensions-except=${root}`, `--load-extension=${root}`,
-  '--no-first-run', '--no-default-browser-check', `${base}/page`,
+  '--no-first-run', '--no-default-browser-check',
+  '--use-mock-keychain', '--password-store=basic', // the real keychain can block start-up where nobody can answer its prompt
+  `${base}/page`,
 ], { stdio: 'ignore' });
 let launchError;
 chrome.on('error', (error) => { launchError = error; });
@@ -156,7 +158,14 @@ function connect(wsUrl) {
     else if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
     else if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push(m.params.args.map((a) => a.value ?? a.description).join(' '));
   };
-  const send = (method, params = {}) => new Promise((resolve, reject) => { pending.set(++id, { resolve, reject }); ws.send(JSON.stringify({ id, method, params })); });
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const n = ++id;
+    // A stalled browser must fail the suite, not leave it waiting for good.
+    const timer = setTimeout(() => { pending.delete(n); reject(new Error(`${method} got no answer within 90 s`)); }, 90000);
+    const done = (fn) => (v) => { clearTimeout(timer); fn(v); };
+    pending.set(n, { resolve: done(resolve), reject: done(reject) });
+    ws.send(JSON.stringify({ id: n, method, params }));
+  });
   const evaluate = async (expression) => {
     const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
