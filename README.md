@@ -41,7 +41,7 @@ Try a first task on a public page. Open [Example Domain](https://example.com/) a
 
 ### Multiple chats and tabs
 
-While a task runs, the line above the message box shows the current step, the number of actions and the elapsed time. Press **New chat** (the plus button) to start another chat. The conversations drawer shows running chats, approval requests and unsent drafts. Each run keeps its own model and pending messages. **Keep the panel open.** Closing or reloading it stops runs and can discard drafts and queued messages. Saved conversations remain available.
+While a task runs, the line above the message box shows the current step, the number of tool calls and the elapsed time. After four tool calls in a row, the list folds into one line with a running count and the latest call. Click it to see every step, then click a step for its details. Press **New chat** (the plus button) to start another chat. The conversations drawer shows running chats, approval requests and unsent drafts. Each run keeps its own model and pending messages. **Keep the panel open.** Closing or reloading it stops runs and can discard drafts and queued messages. Saved conversations remain available.
 
 WallyCan opens new working tabs in a background group for each conversation. Page tools check which chat owns a tab and decline to act on a working tab while you’re viewing it. Switch away to let the chat use it again. To work on an existing tab, ask for that page explicitly. Page access needs approval for the turn and again if the URL changes. Tab ownership lasts for the panel session.
 
