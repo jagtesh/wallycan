@@ -1,6 +1,6 @@
-// Settings view: providers, agent behaviour, tool permissions, MCP servers, data export/import.
+// Settings view: connections, agent behaviour, tool permissions, MCP servers, data export/import.
 import { h, toast, pickFile, fmtBytes, glide } from './dom.js';
-import { S, saveSettings, uid, exportAll, importAll, deleteAllConvs, storageEstimate } from './state.js';
+import { S, saveSettings, uid, exportAll, importAll, deleteAllConvs, storageEstimate, isConnected } from './state.js';
 import { fetchModels } from './providers.js';
 import { rpc, info } from './host.js';
 import { TOOLS, DEFAULT_MODE, toolMode } from './tools.js';
@@ -9,6 +9,7 @@ import { FONT_OPTIONS, applyFont } from './fonts.js';
 import { icon } from './icons.js';
 import { describe } from './activity.js';
 import { openModelPicker } from './modelpicker.js';
+import { connectPanel, chatgptMark, link, USAGE_URL } from './connections.js';
 
 const SHIM_ID = 'wallycan-webmcp';
 
@@ -70,28 +71,43 @@ export function renderSettings(view, { onChange, onReady }) {
         status.className = 'small bad';
       }
     };
+    const drop = (label, question, run) => h('button', { class: 'link danger push', onclick: async () => {
+      if (!confirm(question)) return;
+      await run();
+      if (s.current.providerId === p.id) s.current = { providerId: '', model: '' };
+      saveSettings(); onChange(); again();
+    } }, label);
+    const choices = h('div', { class: 'row' }, h('button', { onclick: () => openModelPicker(onReady, p.id) }, 'Choose a model'));
+    if (p.type === 'chatgpt') {
+      return h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, chatgptMark(), h('b', null, 'ChatGPT'), drop('Sign out', 'Sign out of ChatGPT in WallyCan?', async () => {
+          const { revoked } = await rpc('signOut');
+          S.chatgpt = await rpc('account');
+          if (!revoked) toast('Signed out here, but ChatGPT could not be told. You can also disconnect WallyCan in ChatGPT settings.', 'error');
+        })),
+        h('p', { class: 'small muted' }, `Using the plan of ${S.chatgpt.email || 'your ChatGPT account'}. `, link(USAGE_URL, 'Manage usage')),
+        choices);
+    }
+    if (p.type === 'openrouter') {
+      return h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, icon('globe'), h('b', null, 'OpenRouter'), drop('Disconnect', 'Disconnect OpenRouter? The key stays in your OpenRouter account until you delete it there.', () => { p.apiKey = ''; })),
+        h('p', { class: 'small muted' }, 'You pay OpenRouter for what you use. ', link('https://openrouter.ai/settings/keys', 'Manage keys and limits')),
+        choices);
+    }
     return h('div', { class: 'card' },
       h('div', { class: 'card-head' },
-        p.type === 'openrouter' ? h('b', null, 'OpenRouter') : bind(p, 'name', h('input', { type: 'text', class: 'title-input', placeholder: 'Name' }), { after: onChange }),
-        p.type !== 'openrouter' && h('button', { class: 'icon push', title: 'Remove provider', 'aria-label': 'Remove provider', onclick: () => {
-          if (!confirm(`Remove provider “${p.name}”?`)) return;
+        bind(p, 'name', h('input', { type: 'text', class: 'title-input', placeholder: 'Name', 'aria-label': 'Name' }), { after: onChange }),
+        h('button', { class: 'icon push', title: 'Remove connection', 'aria-label': 'Remove connection', onclick: () => {
+          if (!confirm(`Remove “${p.name}”?`)) return;
           s.providers = s.providers.filter((x) => x !== p);
-          if (s.current.providerId === p.id) s.current = { providerId: 'openrouter', model: '' };
+          if (s.current.providerId === p.id) s.current = { providerId: '', model: '' };
           saveSettings(); onChange(); again();
         } }, icon('trash'))),
-      p.type === 'openrouter'
-        ? h('p', { class: 'small muted' }, 'One key, hundreds of models. Create a key at openrouter.ai/keys.')
-        : h('label', null, 'Base URL', bind(p, 'baseUrl', h('input', { type: 'url', placeholder: 'https://api.openai.com/v1', spellcheck: false }))),
-      h('label', null, p.type === 'openrouter' ? 'API key' : 'API key (optional for local servers)',
-        bind(p, 'apiKey', h('input', { type: 'password', placeholder: p.type === 'openrouter' ? 'sk-or-…' : 'sk-…', autocomplete: 'off' }))),
-      p.type !== 'openrouter' && h('label', null, 'Extra headers (one “Name: value” per line)',
+      h('label', null, 'Base URL', bind(p, 'baseUrl', h('input', { type: 'url', placeholder: 'https://api.openai.com/v1', spellcheck: false }))),
+      h('label', null, 'API key (optional for local servers)', bind(p, 'apiKey', h('input', { type: 'password', autocomplete: 'off' }))),
+      h('label', null, 'Extra headers (one “Name: value” per line)',
         bind(p, 'extraHeaders', h('textarea', { rows: 2, class: 'mono', spellcheck: false }))),
       h('div', { class: 'row' }, h('button', { onclick: test }, 'Test connection'), choose, status));
-  };
-
-  const addProvider = () => {
-    s.providers.push({ id: `custom-${uid()}`, type: 'openai', name: 'Custom server', baseUrl: '', apiKey: '', extraHeaders: '' });
-    saveSettings(); again();
   };
 
   // ---- tools ----
@@ -191,10 +207,11 @@ export function renderSettings(view, { onChange, onReady }) {
   } });
 
   const page = h('div', { class: 'page settings' },
-    section('Providers',
-      s.providers.map(providerCard),
-      h('button', { onclick: addProvider }, icon('plus'), 'Add OpenAI-compatible server'),
-      h('p', { class: 'small muted' }, 'Choose a model that supports streaming and tool calls. Your provider receives messages, tool results and enabled memory. WallyCan stores keys and headers unencrypted in this browser profile.')),
+    section('Connections',
+      s.providers.filter((p) => isConnected(p) || !['chatgpt', 'openrouter'].includes(p.type)).map(providerCard),
+      h('div', { class: 'card' }, h('b', null, 'Add a connection'),
+        connectPanel({ onReady: () => { onChange(); again(); } })),
+      h('p', { class: 'small muted' }, 'The AI you use receives messages, tool results and enabled memory. It needs to support streaming and tool calls. WallyCan stores sign-ins, keys and headers unencrypted in this browser profile.')),
 
     section('Agent',
       h('label', null, 'Custom instructions', bind(s, 'customInstructions', h('textarea', { rows: 3, placeholder: 'Anything the agent should always know or do.' }))),
@@ -233,7 +250,7 @@ export function renderSettings(view, { onChange, onReady }) {
     section('Your data',
       h('p', { class: 'small muted' }, 'WallyCan saves chats, skills, widgets, memory and settings in this browser profile. Searches, websites and connected services receive requests as you use them. Backups can contain sensitive chat and page data. ', usage),
       h('div', { class: 'switches' },
-        toggle(includeSecrets, 'Include keys and headers in the export', 'Provider keys, extra headers and MCP headers, unencrypted.'),
+        toggle(includeSecrets, 'Include keys and headers in the export', 'Provider keys, extra headers and MCP headers, unencrypted. Your ChatGPT sign-in is never exported.'),
         toggle(includeCode, 'Include the app’s own code', 'With its version history.')),
       h('div', { class: 'row' },
         h('button', { class: 'primary', onclick: doExport }, 'Download everything (.zip)'),

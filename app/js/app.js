@@ -2,10 +2,10 @@
 import { h, md, toast, download, fileToDataURL, fmtTime, fmtMs, fmtNum, ask, glide, empty, copyButton } from './dom.js';
 import { icon, logo, fillIcons } from './icons.js';
 import { describe, outcome, argPreview } from './activity.js';
-import { S, loadSettings, loadIndex, newConv, loadConv, deleteConv, providerById, seedBuiltinSkills, loadSession, saveSession } from './state.js';
+import { S, loadSettings, loadIndex, newConv, loadConv, deleteConv, providerById, isConnected, isReady, seedBuiltinSkills, loadSession, saveSession } from './state.js';
 import { AgentRun } from './agent.js';
 import { openModelPicker } from './modelpicker.js';
-import { cachedModels } from './providers.js';
+import { connectPanel, link, USAGE_URL } from './connections.js';
 import { renderSettings, syncWebMcpShim } from './settings.js';
 import { applyFont } from './fonts.js';
 import { renderSkills } from './skills.js';
@@ -31,25 +31,14 @@ const SUGGESTIONS = [
   ['memory', 'What do you remember about me?'],
 ];
 
-/** The two things a new install needs before the first message. Gone once a model is chosen. */
+/** What a new install needs before the first message. Gone once there is a model to talk to. */
 function setupCard() {
-  const card = h('div', { class: 'card setup' });
-  const step = (n, done, title, text, button) => h('li', { class: done ? 'done' : '' },
-    h('span', { class: 'n' }, done ? icon('check') : String(n)),
-    h('div', null, h('b', null, title), h('div', { class: 'small muted' }, text)),
-    button);
-  const paint = (connected) => card.replaceChildren(
-    h('ol', null,
-      step(1, connected, 'Connect a provider', 'OpenRouter, a local server, or any OpenAI-compatible API.',
-        h('button', { class: connected ? '' : 'primary', onclick: () => show('settings') }, connected ? 'Edit' : 'Connect')),
-      step(2, false, 'Choose a model', 'It needs to support streaming and tool calls.',
-        h('button', { class: connected ? 'primary' : '', onclick: () => openModelPicker(modelPicked) }, 'Choose'))),
-    h('p', { class: 'small muted' }, 'Your model receives chat messages and tool results.'));
-  paint(false);
-  // Connected means a saved key, or a server that has already returned its model list.
-  Promise.all(S.settings.providers.map((p) => (p.type === 'openrouter' ? p.apiKey : p.apiKey || cachedModels(p))))
-    .then((found) => { if (found.some(Boolean)) paint(true); }).catch(() => {});
-  return card;
+  const any = S.settings.providers.some(isConnected);
+  return h('div', { class: 'card setup' },
+    h('b', null, any ? 'Choose a model to start' : 'Connect an AI to start'),
+    any ? h('div', { class: 'row' }, h('button', { class: 'primary', onclick: pickModel }, 'Choose a model'), h('button', { onclick: () => show('settings') }, 'Connections'))
+      : connectPanel({ onReady: ({ usable }) => { modelPicked(); if (usable) input.focus(); } }),
+    h('p', { class: 'small muted' }, 'The AI you connect receives your messages and what WallyCan reads for you.'));
 }
 
 function welcome() {
@@ -57,7 +46,7 @@ function welcome() {
     logo(),
     h('h2', null, 'What should we do?'),
     h('p', { class: 'muted' }, 'WallyCan works in this browser: it can read pages, click and type, manage tabs, and save what it learns as skills.'),
-    !S.settings.current.model && setupCard(),
+    !isReady() && setupCard(),
     h('div', { class: 'suggest' }, SUGGESTIONS.map(([name, s]) => h('button', { onclick: () => ask(s) }, icon(name), h('span', null, s)))));
 }
 
@@ -287,6 +276,7 @@ function msgNode(m) {
       return toolCard(c, r);
     }),
     m._error && h('div', { class: 'error' }, m._error,
+      /^ChatGPT usage limit/.test(m._error) && h('div', { class: 'row' }, link(USAGE_URL, 'Manage usage')),
       !S.run && m === S.conv.messages.at(-1) && h('button', { class: 'retry', onclick: () => {
         if (S.run || S.conv.messages.at(-1) !== m) return;
         S.conv.messages.pop();
@@ -522,6 +512,13 @@ function modelPicked() {
   if (current === 'chat' && !S.conv.messages.length) renderChat();
 }
 
+function pickModel() {
+  if (S.settings.providers.some(isConnected)) return openModelPicker(modelPicked);
+  toast('Connect an AI first');
+  if (S.conv.messages.length) show('settings');
+  else { show('chat'); view.querySelector('.connect button')?.focus(); }
+}
+
 /** Icon-only button that keeps its name for assistive tech and tooltips. */
 function setButton(el, name, label, title = label) {
   if (el.textContent === label) return; // do not swap the node under the pointer
@@ -530,9 +527,10 @@ function setButton(el, name, label, title = label) {
 }
 
 function paintModel() {
-  const { providerId, model } = S.run?.selection || S.settings.current;
-  const p = providerById(providerId);
-  const label = model ? `${p?.name || '?'} · ${model}` : 'Choose a model';
+  const selected = S.run?.selection || S.settings.current;
+  const p = providerById(selected.providerId);
+  const model = isConnected(p) && selected.model;
+  const label = model ? `${p.type === 'chatgpt' ? 'ChatGPT plan' : p.name || '?'} · ${model}` : S.settings.providers.some(isConnected) ? 'Choose a model' : 'Connect an AI';
   $('btn-model').classList.toggle('unset', !model);
   $('btn-model').title = model ? `${label} (click to change)` : label;
   $('btn-model').replaceChildren(icon('model'), h('span', null, label), icon('chevron', 'chev'));
@@ -621,7 +619,7 @@ function send(mode) {
   if (S.run && !mode) { S.run.stop(); return; }
   const text = input.value.trim() || (attachments.length ? '(see attached images)' : '');
   if (!text) return;
-  if (!S.run && !S.settings.current.model) { toast('Choose a model first', 'error'); openModelPicker(modelPicked); return; }
+  if (!S.run && !isReady()) { pickModel(); return; }
   if (!S.run && held.get(S.conv.id)?.length) {
     toast('Retry the failed request or remove held messages before sending.', 'error');
     return;
@@ -695,7 +693,7 @@ function openConv(conv) {
   });
   else drafts.delete(S.conv.id);
   S.conv = conv;
-  if (conv.providerId && providerById(conv.providerId) && conv.model) {
+  if (isConnected(providerById(conv.providerId)) && conv.model) {
     S.settings.current = { providerId: conv.providerId, model: conv.model };
   }
   const draft = drafts.get(conv.id);
@@ -820,7 +818,7 @@ async function boot() {
   $('btn-drawer-close').addEventListener('click', closeDrawer);
   $('drawer').addEventListener('mousedown', (e) => { if (e.target === $('drawer')) closeDrawer(); });
   $('drawer-search').addEventListener('input', paintDrawer);
-  $('btn-model').addEventListener('click', () => openModelPicker(modelPicked));
+  $('btn-model').addEventListener('click', pickModel);
   $('btn-send').addEventListener('click', () => send());
   $('btn-steer').addEventListener('click', () => send('steers'));
   $('btn-queue').addEventListener('click', () => send('queue'));

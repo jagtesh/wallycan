@@ -2,7 +2,7 @@
 
 WallyCan is a Chrome extension that lets an AI model work in your browser. Ask it to compare pages, fill out a form, or turn a repeated task into a reusable skill. It can also build interactive widgets and change its own side panel, with version history and a separate recovery screen.
 
-Bring an OpenRouter key or an OpenAI-compatible server, including a model running on your computer. The extension needs no build step, companion app, or WallyCan account.
+Sign in with ChatGPT to use your Plus or Pro plan, or with OpenRouter to pay as you go. You can also use an API key or a model running on your computer. The extension needs no build step, companion app, or WallyCan account.
 
 [Quick start](#quick-start) · [Permissions and privacy](#permissions-and-privacy) · [Backup and recovery](#backup-and-recovery) · [Development](DEVELOPMENT.md) · [Plain-language overview](layman.txt)
 
@@ -15,16 +15,18 @@ Bring an OpenRouter key or an OpenAI-compatible server, including a model runnin
 1. Use desktop Chrome 122 or newer. Clone the repository or extract the extension ZIP into a folder you can keep. Find the folder containing `manifest.json`.
 2. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked** and select that folder.
 3. Open WallyCan from the Extensions menu or press **Ctrl+Shift+Y** (**Cmd+Shift+Y** on macOS).
-4. Under **Settings → Providers**, configure one of the options below. **Test connection** requests the server’s list of models.
-5. Return to **Chat**, click **Choose a model** below the message box and select your provider and model. If listing is unavailable, enter the model ID and choose **Use**.
+4. On the first screen, connect an AI. Signing in opens a tab that closes by itself when you’re done.
+5. Type a message. ChatGPT and OpenRouter start with a suggested model. To change it, click the model name below the message box.
 
-| Provider | What to enter |
+| Connection | What you need |
 | --- | --- |
-| OpenRouter | Your [OpenRouter API key](https://openrouter.ai/keys) |
-| Local server | The OpenAI-compatible base URL, such as `http://localhost:11434/v1` for Ollama. Start the server and make a model available first. |
-| Hosted OpenAI-compatible server | The base URL, such as `https://api.openai.com/v1`, and the provider’s API key |
+| **Continue with ChatGPT** | A ChatGPT Plus or Pro plan. Requests count toward your plan. You can see usage and set a limit for WallyCan in [ChatGPT settings](https://chatgpt.com/settings/usage). |
+| **Continue with OpenRouter** | An [OpenRouter](https://openrouter.ai/) account with credit. It offers Claude, Gemini, Grok and many other models. WallyCan starts with Auto Router, which picks a model for each request. |
+| **Use an API key or local server** | An API key for OpenAI, Claude, Gemini or Grok, a running Ollama or LM Studio, or the address of any OpenAI-compatible server. |
 
-Choose a model that supports **streaming Chat Completions and tool calls**. For screenshots or pasted images, use a vision model. Hosted providers may charge for each request.
+Claude, Google AI and Grok **subscriptions** can’t be connected. Those companies don’t currently let apps like WallyCan sign in with them. Use OpenRouter or an API key for their models.
+
+Add, change or remove connections under **Settings → Connections**. Choose a model that supports **streaming and tool calls**. For screenshots or pasted images, use a vision model.
 
 Try a first task on a public page. Open [Example Domain](https://example.com/) and ask *“What’s the heading on this tab, and where does its link go? Don’t follow it.”* Review the tab access prompt. Open **Trajectory** to see which tools ran, their results and any reported token usage.
 
@@ -37,7 +39,7 @@ Try a first task on a public page. Open [Example Domain](https://example.com/) a
 | **Widgets** | Reopen interactive HTML tools saved from chats. Try *“Build a unit converter for baking temperatures and save it as a widget.”* |
 | **Skills** | Edit, import or export procedures with optional JavaScript. Try *“Save those comparison steps as a skill.”* |
 | **Memory** | Review, change or delete notes used across chats. The agent can also search past conversations separately. |
-| **Settings** (sliders icon) | Choose providers, set tool permissions, manage MCP servers, back up data or open recovery mode. |
+| **Settings** (sliders icon) | Manage connections, set tool permissions, manage MCP servers, back up data or open recovery mode. |
 
 ### Multiple chats and tabs
 
@@ -74,7 +76,7 @@ The **Ask for every action** preset leaves read tools such as `tabs_list` unchan
 
 ## Backup and recovery
 
-Use **Settings → Your data → Download everything (.zip)** before moving folders, removing the extension or trying major changes. The default backup includes app code and version history. It omits the model cache and blanks provider keys, extra headers and MCP headers in settings. Anything pasted into chats, notes, URLs or code can remain in the ZIP.
+Use **Settings → Your data → Download everything (.zip)** before moving folders, removing the extension or trying major changes. The default backup includes app code and version history. It omits the model cache and your ChatGPT sign-in, and blanks provider keys, extra headers and MCP headers in settings. Anything pasted into chats, notes, URLs or code can remain in the ZIP.
 
 **Import .zip** merges data and can replace matching records and settings. To restore the app code and its history from a trusted backup, use recovery mode.
 

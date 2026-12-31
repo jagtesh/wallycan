@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { testConnections } from './connections.mjs';
 
 const root = process.argv[3] ? path.resolve(process.argv[3]) : fileURLToPath(new URL('../', import.meta.url));
 const { version } = JSON.parse(readFileSync(path.join(root, 'manifest.json'), 'utf8'));
@@ -238,16 +239,14 @@ try {
   assert.ok(boot.files.includes('app/js/app.js') && boot.files.includes('app/css/user.css') && !boot.files.includes('app/files.json'));
   console.log(`✓ bootstrap: unpacked ${boot.files.length} app files into OPFS, recorded factory version, app runs from OPFS in the sandbox`);
 
-  // A new install has a default server address but nothing has answered there yet.
-  assert.deepEqual(await panel.evaluate(`[...document.querySelectorAll('.setup button')].map((b) => b.textContent)`), ['Connect', 'Choose']);
-  assert.equal(await panel.evaluate(`document.querySelectorAll('.setup .done').length`), 0, 'no setup step is marked done');
   assert.equal(await panel.evaluate(`getComputedStyle(document.body).fontSize`), '13px', 'Chrome’s 75% extension page text size is overridden');
 
-  // Point the OpenAI-compatible provider at the fake server.
+  await testConnections({ panel, host, until, modelServer: base });
+
+  // Add the fake server as an OpenAI-compatible provider.
   await panel.evaluate(`(async () => {
     const st = await __import('js/state.js');
-    const p = st.providerById('openai-compat');
-    p.baseUrl = ${JSON.stringify(base + '/v1')};
+    st.S.settings.providers.push({ id: 'openai-compat', type: 'openai', name: 'OpenAI-compatible', baseUrl: ${JSON.stringify(base + '/v1')}, apiKey: '', extraHeaders: '' });
     st.rememberModel('openai-compat', 'vendor1/model-1', 'Model 1');
     return true;
   })()`);

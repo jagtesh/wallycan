@@ -157,11 +157,27 @@ pre.result { border-left: 2px solid var(--line); border-radius: 0 9px 9px 0; }
 .welcome { margin: auto 0; padding: 12px 2px; }
 .welcome h2 { margin: 14px 0 5px; font-size: 21px; line-height: 1.25; letter-spacing: -.015em; }
 .welcome > p { margin: 0; max-width: 46ch; }
-.card.setup { margin-top: 18px; } .setup > p { margin: 12px 0 0; }
-.setup ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
-.setup li { display: flex; align-items: center; gap: 11px; } .setup li > div { flex: 1; min-width: 0; }
-.setup .n { display: grid; place-items: center; width: 26px; height: 26px; flex: none; border-radius: 50%; background: var(--soft); color: var(--accent); font-weight: 700; font-size: 12px; }
-.setup .done .n { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }
+.card.setup { margin-top: 18px; padding: 14px; } .setup > b { font-size: 14px; } .setup > p { margin: 14px 0 0; padding-top: 10px; border-top: 1px solid var(--line); }
+
+/* connecting an AI: welcome screen and Settings → Connections */
+.connect { display: grid; gap: 13px; margin-top: 11px; }
+.way > button { width: 100%; min-height: 40px; font-weight: 600; gap: 9px; }
+.way > div { margin-top: 5px; text-align: center; }
+.way > button.plain { min-height: 34px; border-color: transparent; background: none; color: var(--accent); }
+.way > button.plain:hover { background: var(--soft); }
+button.chatgpt { background: #000; border-color: #000; color: #fff; } button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
+@media (prefers-color-scheme: dark) { button.chatgpt { background: #fff; border-color: #fff; color: #000; } button.chatgpt:hover:not(:disabled) { background: #e4e4e4; } }
+.cg-mark { display: inline-grid; } .cg-mark svg { width: 20px; height: 20px; fill: currentColor; }
+.connect a, .card a, .mp-plan a, .note a, .error a { color: var(--accent); text-underline-offset: 2px; }
+.connect summary { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; list-style: none; border-radius: 6px; }
+.connect details p { margin: 5px 0 0; } .connect .error { margin: 0; }
+.connect > details { justify-self: center; text-align: center; }
+.waiting { display: grid; justify-items: center; text-align: center; padding: 14px 0 6px; } .waiting b { margin-top: 10px; } .waiting p { margin: 3px 0 12px; }
+.keyform > label:first-child { margin-top: 0; } .keyform > .small { display: block; margin-top: 6px; } .keyform details { margin-top: 12px; }
+.overlay.center { align-items: center; justify-content: center; padding: 16px; }
+.note { background: var(--panel); border-radius: 18px; padding: 20px; max-width: 330px; text-align: center; animation: rise .22s cubic-bezier(.2, .8, .3, 1); }
+.note b { display: block; margin-top: 8px; font-size: 15px; } .note p { margin: 6px 0 14px; } .note .row { justify-content: center; gap: 14px; } .note .cg-mark svg { width: 30px; height: 30px; }
+.mp-plan { display: flex; justify-content: space-between; flex: none; font-size: 12px; padding: 7px 10px; border-radius: 9px; background: var(--soft); }
 .suggest { display: flex; flex-direction: column; margin: 16px -8px 0; }
 .suggest button { justify-content: flex-start; gap: 11px; text-align: left; white-space: normal; padding: 9px 8px; border: 0; background: none; }
 .suggest .i { color: var(--accent); }

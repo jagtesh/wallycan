@@ -2,7 +2,7 @@
 // recently used models pinned on top, free-form model id entry.
 import { h, toast, fmtNum } from './dom.js';
 import { icon } from './icons.js';
-import { S, providerById, rememberModel } from './state.js';
+import { S, providerById, isConnected, rememberModel } from './state.js';
 import { fetchModels, cachedModels } from './providers.js';
 import { indexModels, searchModels } from './search.js';
 
@@ -12,7 +12,8 @@ const memo = new Map(); // providerId → indexed models (kept for the session s
 
 export function openModelPicker(onPick, providerId) {
   const opener = document.activeElement;
-  let provider = providerById(providerId || S.settings.current.providerId) || S.settings.providers[0];
+  const providers = S.settings.providers.filter(isConnected);
+  let provider = providers.find((p) => p.id === (providerId || S.settings.current.providerId)) || providers[0];
   let models = [];
   let rows = [];
   let sel = 0;
@@ -24,11 +25,13 @@ export function openModelPicker(onPick, providerId) {
   const slice = h('div', { class: 'mp-slice' });
   const listEl = h('div', { class: 'mp-list', tabIndex: -1 }, spacer, slice);
   const status = h('span', { class: 'muted' });
+  const plan = h('div', { class: 'mp-plan' }, h('span', null, 'Using ChatGPT plan'),
+    h('a', { href: 'https://chatgpt.com/settings/usage', target: '_blank', rel: 'noreferrer noopener' }, 'Manage usage'));
   const refreshBtn = h('button', { class: 'link', onclick: () => load(true) }, 'Refresh');
   const panel = h('div', { class: 'mp-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Choose a model' },
     h('div', { class: 'bar' }, h('strong', null, 'Choose a model'),
       h('button', { class: 'icon', title: 'Close', 'aria-label': 'Close', onclick: () => close() }, icon('close'))),
-    tabs, input, listEl, h('div', { class: 'mp-foot' }, status, refreshBtn));
+    tabs, input, listEl, plan, h('div', { class: 'mp-foot' }, status, refreshBtn));
   const overlay = h('div', { class: 'overlay', onmousedown: (e) => { if (e.target === overlay) close(); } }, panel);
 
   function close() {
@@ -47,7 +50,7 @@ export function openModelPicker(onPick, providerId) {
     const q = input.value.trim();
     rows = [];
     if (!q) {
-      const rec = S.settings.recents.filter((r) => providerById(r.providerId));
+      const rec = S.settings.recents.filter((r) => isConnected(providerById(r.providerId)));
       if (rec.length) {
         rows.push({ kind: 'header', label: 'Recently used' });
         for (const r of rec) rows.push({ kind: 'model', providerId: r.providerId, id: r.model, name: r.name !== r.model ? r.name : '', recent: true });
@@ -129,7 +132,8 @@ export function openModelPicker(onPick, providerId) {
   }
 
   function paintTabs() {
-    tabs.replaceChildren(...S.settings.providers.map((p) => h('button', {
+    plan.hidden = provider.type !== 'chatgpt';
+    tabs.replaceChildren(...providers.map((p) => h('button', {
       class: `chip${p === provider ? ' on' : ''}`,
       onclick: () => { provider = p; paintTabs(); input.focus(); load(false); },
     }, p.name)));
