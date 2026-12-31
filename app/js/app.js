@@ -1,8 +1,11 @@
 // Side panel shell: chat, conversation drawer, trajectory view, view switching.
-import { h, md, toast, download, fileToDataURL, fmtTime, fmtMs, fmtNum } from './dom.js';
+import { h, md, toast, download, fileToDataURL, fmtTime, fmtMs, fmtNum, ask, glide, empty, copyButton } from './dom.js';
+import { icon, logo, fillIcons } from './icons.js';
+import { describe, outcome, argPreview } from './activity.js';
 import { S, loadSettings, loadIndex, newConv, loadConv, deleteConv, providerById, seedBuiltinSkills, loadSession, saveSession } from './state.js';
 import { AgentRun } from './agent.js';
 import { openModelPicker } from './modelpicker.js';
+import { cachedModels } from './providers.js';
 import { renderSettings, syncWebMcpShim } from './settings.js';
 import { applyFont } from './fonts.js';
 import { renderSkills } from './skills.js';
@@ -22,48 +25,69 @@ const openCards = new Set();    // tool call ids the user expanded
 
 // ---------- chat rendering ----------
 const SUGGESTIONS = [
-  'Group my open tabs by topic and name the groups',
-  'Summarize the page I am looking at',
-  'Find and close duplicate tabs (tell me which first)',
-  'What do you remember about me?',
+  ['page', 'Summarize the page I am looking at'],
+  ['tabs', 'Group my open tabs by topic and name the groups'],
+  ['copy', 'Find and close duplicate tabs (tell me which first)'],
+  ['memory', 'What do you remember about me?'],
 ];
 
-function welcome() {
-  const hasModel = !!S.settings.current.model;
-  return h('div', { class: 'welcome' },
-    h('h2', null, 'What should we do?'),
-    h('p', { class: 'muted' }, 'WallyCan works in this browser: it can read pages, click and type, manage tabs, and save what it learns as skills.'),
-    !hasModel && h('p', { class: 'notice' }, 'Add a provider key or connect a local server in ',
-      h('button', { class: 'link', onclick: () => show('settings') }, 'Settings'), ', then pick a model below. Your model receives chat messages and tool results.'),
-    h('div', { class: 'suggest' }, SUGGESTIONS.map((s) => h('button', { onclick: () => { input.value = s; input.focus(); autosize(); } }, s))));
+/** The two things a new install needs before the first message. Gone once a model is chosen. */
+function setupCard() {
+  const card = h('div', { class: 'card setup' });
+  const step = (n, done, title, text, button) => h('li', { class: done ? 'done' : '' },
+    h('span', { class: 'n' }, done ? icon('check') : String(n)),
+    h('div', null, h('b', null, title), h('div', { class: 'small muted' }, text)),
+    button);
+  const paint = (connected) => card.replaceChildren(
+    h('ol', null,
+      step(1, connected, 'Connect a provider', 'OpenRouter, a local server, or any OpenAI-compatible API.',
+        h('button', { class: connected ? '' : 'primary', onclick: () => show('settings') }, connected ? 'Edit' : 'Connect')),
+      step(2, false, 'Choose a model', 'It needs to support streaming and tool calls.',
+        h('button', { class: connected ? 'primary' : '', onclick: () => openModelPicker(modelPicked) }, 'Choose'))),
+    h('p', { class: 'small muted' }, 'Your model receives chat messages and tool results.'));
+  paint(false);
+  // Connected means a saved key, or a server that has already returned its model list.
+  Promise.all(S.settings.providers.map((p) => (p.type === 'openrouter' ? p.apiKey : p.apiKey || cachedModels(p))))
+    .then((found) => { if (found.some(Boolean)) paint(true); }).catch(() => {});
+  return card;
 }
 
-function argPreview(argsText) {
-  try {
-    const a = JSON.parse(argsText || '{}');
-    const v = a.code ?? a.url ?? a.text ?? a.name ?? a.method ?? a.key ?? a.ref ?? a.query ?? '';
-    return String(v).replace(/\s+/g, ' ').slice(0, 70);
-  } catch { return ''; }
+function welcome() {
+  return h('div', { class: 'welcome' },
+    logo(),
+    h('h2', null, 'What should we do?'),
+    h('p', { class: 'muted' }, 'WallyCan works in this browser: it can read pages, click and type, manage tabs, and save what it learns as skills.'),
+    !S.settings.current.model && setupCard(),
+    h('div', { class: 'suggest' }, SUGGESTIONS.map(([name, s]) => h('button', { onclick: () => ask(s) }, icon(name), h('span', null, s)))));
 }
+
+/** Arguments as readable rows. Nothing is shortened: approvals rely on seeing all of it. */
+const argList = (args) => Object.keys(args).length > 0 && h('dl', { class: 'args' }, Object.entries(args).map(([k, v]) =>
+  [h('dt', null, k), h('dd', null, typeof v === 'string' ? v : JSON.stringify(v, null, 2))]));
 
 function toolCard(call, result) {
   let args = {};
   try { args = JSON.parse(call.function.arguments || '{}'); } catch { args = call.function.arguments; }
   const { code, ...rest } = typeof args === 'object' && args ? args : { raw: args };
   const state = !result ? 'run' : result._error ? 'err' : 'ok';
+  const { icon: name, title, doing } = describe(call.function.name);
+  const why = outcome(result);
   return h('details', {
     class: `tool ${state}`,
     open: openCards.has(call.id),
     ontoggle: (e) => (e.target.open ? openCards.add(call.id) : openCards.delete(call.id)),
   },
   h('summary', null,
-    h('span', { class: 'dot' }),
-    h('span', { class: 'tname' }, call.function.name),
+    h('span', { class: 'dot' }, icon(name)),
+    h('span', { class: 'tname' }, result ? title : doing),
     h('span', { class: 'targs' }, argPreview(call.function.arguments)),
-    result?._ms != null && h('span', { class: 'tms' }, fmtMs(result._ms))),
+    why && h('span', { class: 'tag' }, why),
+    result?._ms != null && !why && h('span', { class: 'tms' }, fmtMs(result._ms)),
+    icon('chevron', 'chev')),
   h('div', { class: 'tbody' },
+    h('code', { class: 'tid' }, call.function.name),
     code != null && h('pre', null, String(code)),
-    Object.keys(rest).length > 0 && h('pre', null, JSON.stringify(rest, null, 2)),
+    argList(rest),
     result && h('pre', { class: 'result' }, result.content.length > 6000 ? `${result.content.slice(0, 6000)}\n…` : result.content)));
 }
 
@@ -200,7 +224,7 @@ function widgetNode(m) {
   widgetCards.set(key, { card, frame, grow });
   card.append(
     h('div', { class: 'widget-bar' },
-      h('span', { class: 'widget-ico' }, '◨'),
+      icon('widget', 'widget-ico'),
       h('span', { class: 'widget-title' }, m.title || 'Widget'),
       h('button', { class: 'link', title: 'Show the widget’s source', onclick: () => {
         card.classList.toggle('open');
@@ -225,6 +249,16 @@ function refreshMessage(old, m) {
   return old;
 }
 
+function mdNode(m) {
+  const el = h('div', { class: 'md', html: md(m.content) });
+  if (!m._live) for (const pre of el.querySelectorAll('pre')) {
+    const box = h('div', { class: 'code' });
+    pre.replaceWith(box);
+    box.append(pre, copyButton('Copy code', () => pre.textContent));
+  }
+  return el;
+}
+
 function msgNode(m) {
   if (m.role === 'user') {
     if (Array.isArray(m.content)) {
@@ -244,8 +278,8 @@ function msgNode(m) {
   const card = h('div', { class: `msg assistant${m._live ? ' live' : ''}` },
     m._reasoning && h('details', { class: 'reasoning', open: expanded.has(m), ontoggle: (e) => {
       if (e.target.isConnected) expanded[e.target.open ? 'add' : 'delete'](m);
-    } }, h('summary', null, 'Thinking'), h('div', null, m._reasoning)),
-    m.content && h('div', { class: 'md', html: md(m.content) }),
+    } }, h('summary', null, icon('chevron', 'chev'), 'Thinking'), h('div', null, m._reasoning)),
+    m.content && mdNode(m),
     (m.tool_calls || []).map((c) => {
       const r = results.get(c.id);
       // Widget calls render as live widget cards instead of code tool cards.
@@ -258,15 +292,17 @@ function msgNode(m) {
         S.conv.messages.pop();
         card.remove();
         withRun((run) => run.loop(), true);
-      } }, 'Retry')),
+      } }, icon('retry'), 'Retry')),
     m._live && !m.content && !m.tool_calls && h('div', { class: 'typing' }, h('i'), h('i'), h('i')),
-    meta.length > 0 && !m.tool_calls && h('div', { class: 'meta' }, meta.join(' · ')));
+    !m._live && !m.tool_calls && (m.content || meta.length > 0) && h('div', { class: 'meta' },
+      m.content && copyButton('Copy reply', () => m.content), meta.join(' · ')));
   card.append(...widgets);
   return card;
 }
 
 const nearBottom = () => view.scrollHeight - view.scrollTop - view.clientHeight < 80;
 const toBottom = () => { view.scrollTop = view.scrollHeight; };
+const paintLatest = () => { $('latest').hidden = current !== 'chat' || nearBottom(); };
 
 function putMsg(m) {
   if (current !== 'chat' || !msgsEl) return;
@@ -313,7 +349,10 @@ function putMsg(m) {
     // orphaned but still posting messages — a ghost that keeps overwriting the new card.
     for (const f of old.querySelectorAll('iframe')) killWidgetFrame(f);
     old.replaceWith(node);
-  } else msgsEl.insertBefore(node, msgsEl.querySelector('.approval'));
+  } else {
+    if (m.role === 'user') node.classList.add('enter');
+    msgsEl.insertBefore(node, msgsEl.querySelector('.approval'));
+  }
   nodeOf.set(m, node);
   if (stick) toBottom();
 }
@@ -322,7 +361,7 @@ function putLive(run) {
   if (run.frame) return;
   run.frame = requestAnimationFrame(() => {
     run.frame = null;
-    if (S.run === run && run.live) putMsg(run.live);
+    if (S.run === run && run.live) { putMsg(run.live); paintStatus(); paintLatest(); }
   });
 }
 
@@ -350,7 +389,38 @@ function renderChat() {
   if (S.run?.live) putMsg(S.run.live);
   if (S.run?.approval) msgsEl.append(S.run.approval.el);
   if (!playingWidget()) toBottom();
+  paintLatest();
 }
+
+// ---------- live status ----------
+// One line above the composer that says what the running chat is doing, for how long.
+const fmtClock = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
+
+function runState(run) {
+  if (run.approval) return ['ask', 'Waiting for your approval'];
+  if (run.paused) return ['paused', 'Paused'];
+  const answered = new Set(run.conv.messages.filter((m) => m.role === 'tool').map((m) => m.tool_call_id));
+  const call = !run.live && run.conv.messages.findLast((m) => m.tool_calls)?.tool_calls.find((c) => !answered.has(c.id));
+  if (call) {
+    const what = argPreview(call.function.arguments);
+    return ['work', describe(call.function.name).doing + (what ? ` · ${what}` : '')];
+  }
+  return ['work', run.live?.content ? 'Writing' : 'Thinking'];
+}
+
+function paintStatus() {
+  const run = S.run;
+  const el = $('status');
+  el.hidden = !run;
+  if (!run) return;
+  const [state, text] = runState(run);
+  el.className = state;
+  const label = el.querySelector('.s-text');
+  if (label.textContent !== text) label.textContent = label.title = text; // announced once per change
+  const actions = run.conv.messages.slice(run.from).filter((m) => m.role === 'tool').length;
+  el.querySelector('.s-meta').textContent = `${actions ? `${actions} action${actions === 1 ? '' : 's'} · ` : ''}${fmtClock(Date.now() - run.startedAt)}`;
+}
+setInterval(() => { if (S.run) paintStatus(); }, 1000);
 
 // ---------- approvals ----------
 function approve(run, { name, args, tool }) {
@@ -359,15 +429,16 @@ function approve(run, { name, args, tool }) {
     let { code, ...rest } = args || {};
     if (name === 'code_edit') { const eds = Array.isArray(rest.edits) && rest.edits.length ? rest.edits : [rest]; code = `${rest.path}\n${eds.map((e) => `${String(e?.old_text ?? '').split('\n').map((l) => `- ${l}`).join('\n')}\n${String(e?.new_text ?? '').split('\n').map((l) => `+ ${l}`).join('\n')}`).join('\n@@\n')}`; rest = {}; }
     if (name === 'code_write') { code = `${rest.path}\n${rest.content}`; rest = {}; }
-    const el = h('div', { class: 'approval' },
-      h('div', { class: 'ahead' }, 'Allow ', h('b', null, name), '?'),
+    const el = h('div', { class: 'approval', role: 'group', 'aria-label': 'Approval request' },
+      h('div', { class: 'ahead' }, icon('hand'), h('b', null, `Allow WallyCan to ${tool.risk === 'tab' && !/\./.test(name) ? name : describe(name).does}?`)),
+      tool.risk !== 'tab' && h('code', { class: 'tid' }, name),
       h('div', { class: 'muted small' }, tool.risk === 'tab' ? 'Requested access outside normal background work. Check the target before allowing.' : tool.risk === 'self' ? 'Changes this app’s own code. Review it before allowing.' : tool.risk === 'code' ? 'Runs code in your browser.' : tool.risk === 'mcp' ? 'Calls an external MCP server.' : 'Acts in your browser.'),
       code != null && h('pre', null, String(code)),
-      Object.keys(rest).length > 0 && h('pre', null, JSON.stringify(rest, null, 2)),
+      argList(rest),
       h('div', { class: 'row' },
         h('button', { class: 'primary', onclick: () => answer('once') }, 'Allow once'),
         tool.risk !== 'self' && tool.risk !== 'tab' && h('button', { onclick: () => answer('always') }, 'Always in this chat'),
-        h('button', { class: 'danger', onclick: () => answer('deny') }, 'Deny')));
+        h('button', { class: 'danger push', onclick: () => answer('deny') }, 'Deny')));
     run.approval = { el, deny: () => answer('deny') };
     run.ui.changed();
     if (S.run !== run) return;
@@ -395,7 +466,13 @@ function renderTrajectory() {
     approval: (e) => ['Approval', `${e.name}: ${e.answer}`],
     error: (e) => ['Error', e.error],
     stopped: () => ['Stopped', 'by user'],
+    reload: () => ['Restarted', 'with new code'],
   };
+  const marks = { user: 'chat', search: 'search', llm: 'model', approval: 'hand', error: 'alert', stopped: 'stop', reload: 'retry' };
+  if (!ev.length && !c.messages.length) {
+    view.replaceChildren(h('div', { class: 'page' }, empty('steps', 'No steps yet', 'Every model turn, tool call and approval of this conversation is recorded here, with timing and token use.')));
+    return;
+  }
   view.replaceChildren(h('div', { class: 'page' },
     h('div', { class: 'stats' },
       h('div', null, h('b', null, String(llm.length)), ' model turns'),
@@ -405,14 +482,15 @@ function renderTrajectory() {
     h('div', { class: 'row' },
       h('button', { disabled: !ev.length, onclick: () => download(`trajectory-${c.id}.json`, JSON.stringify({ id: c.id, title: c.title, model: c.model, usage: c.usage, events: ev }, null, 2), 'application/json') }, 'Download trajectory'),
       h('button', { disabled: !c.messages.length, onclick: () => download(`conversation-${c.id}.json`, JSON.stringify(c, null, 2), 'application/json') }, 'Download conversation')),
-    !ev.length && h('p', { class: 'muted' }, 'Nothing yet. Every model turn, tool call and approval of this conversation is recorded here.'),
+    !ev.length && h('p', { class: 'muted' }, 'No steps were recorded for this conversation.'),
     h('div', { class: 'timeline' }, ev.map((e) => {
       const [title, sub] = (label[e.kind] || (() => [e.kind, '']))(e);
       const { t, kind, ...detail } = e;
-      return h('details', { class: `ev ${e.kind}${e.ok === false || e.kind === 'error' ? ' bad' : ''}` },
+      return h('details', { class: `ev k-${e.kind}${e.ok === false || e.kind === 'error' ? ' bad' : ''}` },
         h('summary', null,
-          h('span', { class: 'when' }, `+${((e.t - t0) / 1000).toFixed(1)}s`),
+          h('span', { class: 'emark' }, icon(e.kind === 'tool' ? describe(e.name).icon : marks[e.kind] || 'steps')),
           h('span', { class: 'etitle' }, title),
+          h('span', { class: 'when' }, `+${((e.t - t0) / 1000).toFixed(1)}s`),
           e.ms != null && h('span', { class: 'tms' }, fmtMs(e.ms)),
           h('div', { class: 'esub' }, sub)),
         h('pre', null, JSON.stringify(detail, null, 2)));
@@ -422,7 +500,10 @@ function renderTrajectory() {
 // ---------- shell ----------
 function show(name) {
   current = name;
-  for (const b of $('tabs').children) b.classList.toggle('on', b.dataset.view === name);
+  for (const b of $('tabs').children) {
+    b.classList.toggle('on', b.dataset.view === name);
+    if (b.dataset.view === name) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  }
   $('composer').hidden = name !== 'chat';
   document.body.classList.toggle('font-scope', name === 'chat' || name === 'trajectory');
   view.scrollTop = 0;
@@ -431,13 +512,30 @@ function show(name) {
   else if (name === 'widgets') renderWidgets(view, { liveWidgets, withBridge, killWidgetFrame });
   else if (name === 'skills') renderSkills(view);
   else if (name === 'memory') renderMemory(view);
-  else renderSettings(view, { onChange: paintModel });
+  else renderSettings(view, { onChange: paintModel, onReady: () => { modelPicked(); show('chat'); input.focus(); } });
+  paintLatest();
+}
+
+/** After a model is chosen: refresh the chip, and the setup steps if they are on screen. */
+function modelPicked() {
+  paintModel();
+  if (current === 'chat' && !S.conv.messages.length) renderChat();
+}
+
+/** Icon-only button that keeps its name for assistive tech and tooltips. */
+function setButton(el, name, label, title = label) {
+  if (el.textContent === label) return; // do not swap the node under the pointer
+  el.replaceChildren(icon(name), h('span', { class: 'sr' }, label));
+  el.title = title;
 }
 
 function paintModel() {
   const { providerId, model } = S.run?.selection || S.settings.current;
   const p = providerById(providerId);
-  $('btn-model').textContent = model ? `${p?.name || '?'} · ${model}` : 'Choose a model';
+  const label = model ? `${p?.name || '?'} · ${model}` : 'Choose a model';
+  $('btn-model').classList.toggle('unset', !model);
+  $('btn-model').title = model ? `${label} (click to change)` : label;
+  $('btn-model').replaceChildren(icon('model'), h('span', null, label), icon('chevron', 'chev'));
 }
 
 function paintHeader() {
@@ -448,10 +546,13 @@ function paintHeader() {
   $('btn-model').disabled = running;
   document.body.classList.toggle('paused', !!run?.paused);
   const waiting = [...S.runs.values()].filter((r) => r !== run && r.approval).length;
-  $('btn-history').textContent = waiting ? '☰ ' + waiting + '!' : '☰';
-  $('btn-history').title = waiting ? waiting + ' chats need approval' : 'Conversations';
+  const count = $('btn-history').querySelector('.count');
+  count.hidden = !waiting;
+  count.textContent = waiting || '';
+  $('btn-history').title = waiting ? `Conversations · ${waiting} need${waiting === 1 ? 's' : ''} approval` : 'Conversations';
+  $('btn-history').setAttribute('aria-label', $('btn-history').title);
   $('btn-pause').hidden = !running;
-  $('btn-pause').textContent = run?.paused ? 'Resume' : 'Pause';
+  setButton($('btn-pause'), run?.paused ? 'play' : 'pause', run?.paused ? 'Resume' : 'Pause');
   $('btn-steer').hidden = $('btn-queue').hidden = !running || (!input.value.trim() && !attachments.length);
   const queue = run?.queue || held.get(S.conv.id) || [];
   const steers = run?.steers || [];
@@ -463,8 +564,10 @@ function paintHeader() {
         paintHeader();
       } }, 'Remove'))));
   if (!$('drawer').hidden) paintDrawer();
-  $('btn-send').textContent = running ? 'Stop' : 'Send';
-  $('btn-send').classList.toggle('danger', running);
+  setButton($('btn-send'), running ? 'stop' : 'up', running ? 'Stop' : 'Send', running ? 'Stop' : 'Send (Enter)');
+  $('btn-send').classList.toggle('stop', running);
+  $('btn-send').classList.toggle('idle', !running && !input.value.trim() && !attachments.length);
+  paintStatus();
 }
 
 function autosize() {
@@ -476,7 +579,7 @@ function autosize() {
 async function withRun(fn, retry = false) {
   const conv = S.conv;
   const run = new AgentRun(conv, {
-    onMessage: (m) => { if (S.conv === conv) putMsg(m); },
+    onMessage: (m) => { if (S.conv === conv) { putMsg(m); paintStatus(); paintLatest(); } },
     onUpdate: () => { if (S.conv === conv) putLive(run); },
     approve: (req) => approve(run, req),
     changed: paintHeader,
@@ -486,6 +589,8 @@ async function withRun(fn, retry = false) {
     run.queue = held.get(conv.id) || [];
     held.delete(conv.id);
   }
+  run.startedAt = Date.now();
+  run.from = conv.messages.length;
   S.runs.set(conv.id, run);
   paintHeader();
   try {
@@ -516,7 +621,7 @@ function send(mode) {
   if (S.run && !mode) { S.run.stop(); return; }
   const text = input.value.trim() || (attachments.length ? '(see attached images)' : '');
   if (!text) return;
-  if (!S.run && !S.settings.current.model) { toast('Choose a model first', 'error'); openModelPicker(paintModel); return; }
+  if (!S.run && !S.settings.current.model) { toast('Choose a model first', 'error'); openModelPicker(modelPicked); return; }
   if (!S.run && held.get(S.conv.id)?.length) {
     toast('Retry the failed request or remove held messages before sending.', 'error');
     return;
@@ -608,6 +713,18 @@ function openConv(conv) {
 }
 
 // ---------- drawer ----------
+function closeDrawer() {
+  if ($('drawer').hidden) return;
+  $('drawer').hidden = true;
+  $('btn-history').focus();
+}
+
+/** Heading a saved chat is filed under. */
+function dayLabel(t) {
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(t).setHours(0, 0, 0, 0)) / 864e5);
+  return days < 1 ? 'Today' : days === 1 ? 'Yesterday' : days < 7 ? 'This week' : days < 31 ? 'This month' : 'Older';
+}
+
 function paintDrawer() {
   const q = $('drawer-search').value.trim().toLowerCase();
   const active = [...S.runs.values()].map((r) => r.conv);
@@ -615,16 +732,24 @@ function paintDrawer() {
     ...d.unsent, title: d.text.trim().slice(0, 70) || 'Image attachment', draft: true,
   }));
   const items = [...active, ...unsent, ...S.index.filter((c) => !S.runs.has(c.id))].filter((c) => !q || c.title.toLowerCase().includes(q));
+  const focused = document.activeElement?.closest?.('.conv')?.dataset.id; // repainted while chats run
+  let label = '';
+  const heading = (c) => {
+    const next = c.draft ? 'Drafts' : S.runs.has(c.id) ? 'Active now' : dayLabel(c.updatedAt);
+    if (next === label) return [];
+    label = next;
+    return [h('div', { class: 'day' }, next)];
+  };
   $('drawer-list').replaceChildren(
-    ...items.map((c) => h('div', { class: `conv${c.id === S.conv.id ? ' on' : ''}`, onclick: async () => {
+    ...items.flatMap((c) => [...heading(c), h('div', { class: `conv${c.id === S.conv.id ? ' on' : ''}`, 'data-id': c.id, onclick: async () => {
       const conv = drafts.get(c.id)?.unsent || S.runs.get(c.id)?.conv || (S.conv.id === c.id ? S.conv : await loadConv(c.id));
       if (!conv) { toast('Conversation file is missing', 'error'); return; }
       $('drawer').hidden = true;
       openConv(conv);
     } },
-    h('div', { class: 'ctitle' }, c.title),
+    h('button', { class: 'copen' }, S.runs.has(c.id) && h('span', { class: `live-dot${S.runs.get(c.id).approval ? ' ask' : ''}` }), h('span', { class: 'ctitle' }, c.title)),
     h('div', { class: 'csub' }, c.draft ? 'Draft · ' : S.runs.has(c.id) ? (S.runs.get(c.id).approval ? 'Approval needed · ' : S.runs.get(c.id).paused ? 'Paused · ' : 'Running · ') : '', `${fmtTime(c.updatedAt)}${c.model ? ` · ${c.model}` : ''}`),
-    h('button', { class: 'icon del', disabled: S.runs.has(c.id), title: 'Delete', onclick: async (e) => {
+    h('button', { class: 'icon del', disabled: S.runs.has(c.id), title: 'Delete', 'aria-label': `Delete ${c.title}`, onclick: async (e) => {
       e.stopPropagation();
       if (!confirm(`Delete “${c.title}”?`)) return;
       if (!c.draft) await deleteConv(c.id);
@@ -632,8 +757,9 @@ function paintDrawer() {
       drafts.delete(c.id);
       held.delete(c.id);
       paintDrawer();
-    } }, '🗑'))),
+    } }, icon('trash')))]),
     ...(items.length ? [] : [h('p', { class: 'muted pad' }, q ? 'No matches.' : 'No conversations yet.')]));
+  if (focused) $('drawer-list').querySelector(`.conv[data-id="${CSS.escape(focused)}"] .copen`)?.focus();
 }
 
 // ---------- composer attachments ----------
@@ -646,7 +772,8 @@ function paintAttachments() {
   attachRow.hidden = !attachments.length;
   attachRow.replaceChildren(...attachments.map((url, i) =>
     h('span', { class: 'attach' },
-      h('img', { src: url, alt: `Attachment ${i + 1}`, title: 'Click to remove', onclick: () => { attachments.splice(i, 1); paintAttachments(); } }))));
+      h('img', { src: url, alt: `Attachment ${i + 1}` }),
+      h('button', { title: 'Remove image', 'aria-label': `Remove attachment ${i + 1}`, onclick: () => { attachments.splice(i, 1); paintAttachments(); input.focus(); } }, icon('close')))));
 }
 
 async function addFiles(files) {
@@ -670,13 +797,30 @@ async function boot() {
   syncWebMcpShim().catch(() => {});
   applyFont(S.settings.font || 'default'); // restore the saved conversation-view font
 
-  $('tabs').addEventListener('click', (e) => { if (e.target.dataset.view) { show(e.target.dataset.view); rememberSession(); } });
+  fillIcons(document.body);
+  $('status').querySelector('.s-mark').append(logo());
+  $('tabs').addEventListener('click', (e) => {
+    const to = e.target.closest('[data-view]')?.dataset.view;
+    if (to) { show(to); rememberSession(); }
+  });
+  view.addEventListener('scroll', paintLatest, { passive: true });
+  $('latest').firstElementChild.addEventListener('click', () => { view.scrollTo({ top: view.scrollHeight, behavior: glide() }); });
+  let suggested = ''; // the last suggestion inserted; picking another replaces it
+  document.addEventListener('wally-ask', (e) => {
+    show('chat');
+    const draft = input.value.trim();
+    input.value = !draft || draft === suggested ? e.detail : `${draft}\n${e.detail}`; // never lose a draft
+    suggested = e.detail;
+    input.focus();
+    paintHeader(); autosize(); rememberSession();
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
   $('btn-new').addEventListener('click', () => { openConv(newConv()); show('chat'); input.focus(); });
   $('btn-history').addEventListener('click', () => { $('drawer').hidden = false; paintDrawer(); $('drawer-search').focus(); });
-  $('btn-drawer-close').addEventListener('click', () => { $('drawer').hidden = true; });
-  $('drawer').addEventListener('mousedown', (e) => { if (e.target === $('drawer')) $('drawer').hidden = true; });
+  $('btn-drawer-close').addEventListener('click', closeDrawer);
+  $('drawer').addEventListener('mousedown', (e) => { if (e.target === $('drawer')) closeDrawer(); });
   $('drawer-search').addEventListener('input', paintDrawer);
-  $('btn-model').addEventListener('click', () => openModelPicker(paintModel));
+  $('btn-model').addEventListener('click', () => openModelPicker(modelPicked));
   $('btn-send').addEventListener('click', () => send());
   $('btn-steer').addEventListener('click', () => send('steers'));
   $('btn-queue').addEventListener('click', () => send('queue'));

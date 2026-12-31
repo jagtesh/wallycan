@@ -225,6 +225,11 @@ try {
   assert.ok(boot.files.includes('app/js/app.js') && boot.files.includes('app/css/user.css') && !boot.files.includes('app/files.json'));
   console.log(`✓ bootstrap: unpacked ${boot.files.length} app files into OPFS, recorded factory version, app runs from OPFS in the sandbox`);
 
+  // A new install has a default server address but nothing has answered there yet.
+  assert.deepEqual(await panel.evaluate(`[...document.querySelectorAll('.setup button')].map((b) => b.textContent)`), ['Connect', 'Choose']);
+  assert.equal(await panel.evaluate(`document.querySelectorAll('.setup .done').length`), 0, 'no setup step is marked done');
+  assert.equal(await panel.evaluate(`getComputedStyle(document.body).fontSize`), '13px', 'Chrome’s 75% extension page text size is overridden');
+
   // Point the OpenAI-compatible provider at the fake server.
   await panel.evaluate(`(async () => {
     const st = await __import('js/state.js');
@@ -413,7 +418,8 @@ try {
   // --- full agent run through the UI, including an approval ---
   await panel.evaluate(`(() => { const i = document.getElementById('input'); i.value = 'How many tabs?'; document.getElementById('btn-send').click(); })()`);
   await until(() => panel.evaluate(`!!document.querySelector('.approval')`), 'approval card');
-  assert.match(await panel.evaluate(`document.querySelector('.approval').textContent`), /browser_js/);
+  assert.match(await panel.evaluate(`document.querySelector('.approval').textContent`), /Allow WallyCan to run a browser script\?browser_js/);
+  assert.equal(await panel.evaluate(`document.querySelector('#status .s-text').textContent`), 'Waiting for your approval');
   await panel.evaluate(`document.querySelector('.approval .primary').click()`);
   await until(() => panel.evaluate(`document.getElementById('btn-send').textContent === 'Send' && document.querySelectorAll('.msg.assistant').length === 2`), 'run to finish');
   const run = await panel.evaluate(`(async () => {
@@ -438,6 +444,17 @@ try {
   assert.deepEqual(run.usage, { prompt: 200, completion: 40 });
   assert.equal(run.savedMsgs, 5);
   assert.deepEqual(run.index, ['How many tabs?']);
+  assert.ok(await panel.evaluate(`document.getElementById('status').hidden`), 'status line gone after the run');
+  assert.deepEqual(await panel.evaluate(`[...document.querySelectorAll('.tname')].map((e) => e.textContent)`), ['List open tabs', 'Run a browser script']);
+  await panel.send('Emulation.setFocusEmulationEnabled', { enabled: true }); // copying needs a focused page
+  const copied = await panel.send('Runtime.evaluate', { returnByValue: true, userGesture: true, expression: `(() => {
+    let text = '';
+    document.addEventListener('copy', () => { text = document.activeElement.value; }, { once: true });
+    document.querySelector('.msg:last-child .meta .copy').click();
+    return [text, document.getElementById('toast')?.textContent || ''];
+  })()` });
+  assert.deepEqual(copied.result.value, ['All done: **ok**', ''], 'a reply is copied as Markdown');
+  await panel.send('Emulation.setFocusEmulationEnabled', { enabled: false });
   // --- searching past conversations (from a new chat, so the one above is "past") ---
   await panel.evaluate(`document.getElementById('btn-new').click()`);
   const today = new Date(); const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -476,11 +493,20 @@ try {
     assert.ok(await panel.evaluate(`document.getElementById('view').children.length > 0`), `${v} view renders`);
   }
   assert.ok(await panel.evaluate(`(document.querySelector('#tabs [data-view=settings]').click(), document.querySelectorAll('.toolrow').length > 15)`));
+  assert.deepEqual(await panel.evaluate(`(() => {
+    const find = document.querySelector('input[placeholder^="Find a tool"]');
+    find.value = 'devtools protocol'; find.dispatchEvent(new Event('input'));
+    return [...document.querySelectorAll('.tools .toolrow .tid')].filter((e) => e.getClientRects().length).map((e) => e.textContent);
+  })()`), ['cdp'], 'tool filter searches descriptions too');
   await panel.evaluate(`document.getElementById('btn-history').click()`);
   assert.equal(await panel.evaluate(`document.querySelectorAll('#drawer-list .conv').length`), 1);
   assert.equal(await panel.evaluate(`document.getElementById('drawer-list').textContent.includes('false')`), false, 'no stray text in the drawer');
   await panel.evaluate(`(() => { const i = document.getElementById('drawer-search'); i.value = 'zzz'; i.dispatchEvent(new Event('input')); })()`);
   assert.equal(await panel.evaluate(`document.getElementById('drawer-list').textContent`), 'No matches.');
+  assert.deepEqual(await panel.evaluate(`(() => {
+    document.getElementById('drawer-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    return [document.getElementById('drawer').hidden, document.activeElement.id];
+  })()`), [true, 'btn-history'], 'Escape closes the drawer and returns focus');
   console.log('✓ trajectory, skills, settings, history views');
 
   if (process.env.SHOTS) { // optional screenshots at side-panel width

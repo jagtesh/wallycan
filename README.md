@@ -32,16 +32,16 @@ Try a first task on a public page. Open [Example Domain](https://example.com/) a
 
 | View | What you can do |
 | --- | --- |
-| **Chat** | Send text, paste or drop up to four images, and expand tool calls or reasoning when the model provides it. Use **☰** to find saved conversations. |
+| **Chat** | Send text, paste or drop up to four images, and expand tool calls or reasoning when the model provides it. Copy a reply or code block with its copy button. Use the menu button at the top left to find saved conversations. |
 | **Trajectory** | Inspect model requests, approvals, timing, usage and errors. Download the event log or conversation as JSON. |
 | **Widgets** | Reopen interactive HTML tools saved from chats. Try *“Build a unit converter for baking temperatures and save it as a widget.”* |
 | **Skills** | Edit, import or export procedures with optional JavaScript. Try *“Save those comparison steps as a skill.”* |
 | **Memory** | Review, change or delete notes used across chats. The agent can also search past conversations separately. |
-| **Settings** | Choose providers, set tool permissions, manage MCP servers, back up data or open recovery mode. |
+| **Settings** (sliders icon) | Choose providers, set tool permissions, manage MCP servers, back up data or open recovery mode. |
 
 ### Multiple chats and tabs
 
-Press **＋** while a task runs to start another chat. The **☰** drawer shows running chats, approval requests and unsent drafts. Each run keeps its own model and pending messages. **Keep the panel open.** Closing or reloading it stops runs and can discard drafts and queued messages. Saved conversations remain available.
+While a task runs, the line above the message box shows the current step, the number of actions and the elapsed time. Press **New chat** (the plus button) to start another chat. The conversations drawer shows running chats, approval requests and unsent drafts. Each run keeps its own model and pending messages. **Keep the panel open.** Closing or reloading it stops runs and can discard drafts and queued messages. Saved conversations remain available.
 
 WallyCan opens new working tabs in a background group for each conversation. Page tools check which chat owns a tab and decline to act on a working tab while you’re viewing it. Switch away to let the chat use it again. To work on an existing tab, ask for that page explicitly. Page access needs approval for the turn and again if the URL changes. Tab ownership lasts for the panel session.
 
@@ -66,7 +66,7 @@ WallyCan stores chats, memory, widgets, skills, settings and app versions in the
 
 The extension requests broad site and browser permissions for page control, scripts, tab groups, bookmarks, history, downloads and session data. Chrome may display a debugging banner during page interaction. Internal Chrome pages and the Chrome Web Store are restricted. Page snapshots cover open shadow DOM and omit iframe contents.
 
-**Settings → Tools** offers **Allow**, **Ask first** and **Off** per tool. Browser and page scripts, runnable skills, raw debugger commands, app code changes and remote MCP tool calls ask by default. Other tools, including clicks, typing, search, widgets and page-provided WebMCP calls, can run automatically. Read each approval carefully. A page can contain instructions designed to mislead a model. Approved scripts and modified app code can exercise broad browser access.
+**Settings → Tools** groups tools by what they can do and offers **Allow**, **Ask first** and **Off** for each. Browser and page scripts, runnable skills, raw debugger commands, app code changes and remote MCP tool calls ask by default. Other tools, including clicks, typing, search, widgets and page-provided WebMCP calls, can run automatically. Read each approval carefully. A page can contain instructions designed to mislead a model. Approved scripts and modified app code can exercise broad browser access.
 
 The **Ask for every action** preset leaves read tools such as `tabs_list` unchanged. Review those separately. **Always in this chat** approves future calls to that tool in the conversation. App edits and tab access prompts do not offer this shortcut.
 

@@ -1,5 +1,6 @@
 // Small DOM helpers and a safe markdown renderer.
 import { download as hostDownload } from './host.js';
+import { icon } from './icons.js';
 
 export function h(tag, props, ...kids) {
   const el = document.createElement(tag);
@@ -141,6 +142,41 @@ export function toast(text, kind = '') {
   el.className = `show ${kind}`;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.className = ''; }, kind === 'error' ? 6000 : 2600);
+}
+
+/** 'smooth' unless the user asked for less motion. */
+export const glide = () => (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
+
+/** Put a suggested message in the composer and show the chat (handled in app.js). */
+export const ask = (text) => document.dispatchEvent(new CustomEvent('wally-ask', { detail: text }));
+
+/** What a list view shows before it has anything in it. example: a message the user could send. */
+export const empty = (name, title, text, example) => h('div', { class: 'empty' },
+  h('span', { class: 'e-icon' }, icon(name)),
+  h('b', null, title),
+  h('p', { class: 'muted' }, text),
+  example && h('button', { onclick: () => ask(example) }, icon('chat'), `Try “${example}”`));
+
+/** Copy text. navigator.clipboard is blocked by permissions policy in the sandboxed app frame. */
+function copyText(text) {
+  const back = document.activeElement;
+  const box = h('textarea', { class: 'sr', value: text, readOnly: true });
+  document.body.append(box);
+  box.select();
+  const ok = document.execCommand('copy');
+  box.remove();
+  back?.focus({ preventScroll: true });
+  return ok;
+}
+
+export function copyButton(label, getText) {
+  const b = h('button', { class: 'copy', title: label, 'aria-label': label, onclick: () => {
+    if (!copyText(getText())) { toast('Could not copy. Select the text instead.', 'error'); return; }
+    b.replaceChildren(icon('check'));
+    clearTimeout(b.timer);
+    b.timer = setTimeout(() => b.replaceChildren(icon('copy')), 1600);
+  } }, icon('copy'));
+  return b;
 }
 
 export const fmtTime = (t) => {

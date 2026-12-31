@@ -1,8 +1,10 @@
 // node tests/run.mjs — unit tests for the pure modules (no browser needed).
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createZip, readZip } from '../host/zip.js';
 import { indexModels, searchModels } from '../app/js/search.js';
 import { lineDiff } from '../host/vcs.js';
+import { describe, outcome, argPreview } from '../app/js/activity.js';
 
 const enc = new TextEncoder(), dec = new TextDecoder();
 
@@ -43,6 +45,22 @@ const enc = new TextEncoder(), dec = new TextDecoder();
   const per = (performance.now() - t) / 5;
   console.log(`search over 20k models: ${per.toFixed(2)} ms/query`);
   assert.ok(per < 30);
+}
+
+// plain-language activity names
+{
+  const tools = readFileSync(new URL('../app/js/tools.js', import.meta.url), 'utf8');
+  const names = [...tools.matchAll(/^\s+name: '(\w+)', risk: /gm)].map((m) => m[1]);
+  assert.ok(names.length > 40);
+  for (const n of names) assert.notEqual(describe(n).does, `use ${n}`, `${n} has a plain-language name in app/js/activity.js`);
+  assert.deepEqual(describe('mcp_docs_find'), { icon: 'plug', does: 'use mcp_docs_find', doing: 'Using mcp_docs_find', title: 'Use mcp_docs_find' });
+  assert.equal(outcome({ content: 'Error: this is page text, not a failure' }), '');
+  assert.equal(outcome({ _error: true, content: 'Error: the user declined this action. Do not retry it.' }), 'Declined');
+  assert.equal(outcome({ _error: true, content: 'Not run: stopped by the user.' }), 'Stopped');
+  assert.equal(outcome({ _error: true, content: 'Error: Interrupted by new user instructions.' }), 'Stopped');
+  assert.equal(outcome({ _error: true, content: 'Error: Unknown or stale ref 4.' }), 'Failed');
+  assert.equal(argPreview('{"tabId":4,"url":"https://www.example.com/a"}'), 'example.com/a');
+  assert.equal(argPreview('{"url":"https://exa'), '', 'arguments still streaming');
 }
 
 // line diff

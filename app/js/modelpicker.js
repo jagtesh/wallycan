@@ -1,6 +1,7 @@
 // Model picker: provider tabs, instant search over thousands of models, virtualized list,
 // recently used models pinned on top, free-form model id entry.
 import { h, toast, fmtNum } from './dom.js';
+import { icon } from './icons.js';
 import { S, providerById, rememberModel } from './state.js';
 import { fetchModels, cachedModels } from './providers.js';
 import { indexModels, searchModels } from './search.js';
@@ -9,24 +10,31 @@ const ROW = 46;
 const STALE_MS = 24 * 3600 * 1000;
 const memo = new Map(); // providerId → indexed models (kept for the session so reopening is instant)
 
-export function openModelPicker(onPick) {
-  let provider = providerById(S.settings.current.providerId) || S.settings.providers[0];
+export function openModelPicker(onPick, providerId) {
+  const opener = document.activeElement;
+  let provider = providerById(providerId || S.settings.current.providerId) || S.settings.providers[0];
   let models = [];
   let rows = [];
   let sel = 0;
   let loading = false;
 
-  const input = h('input', { type: 'search', placeholder: 'Search models…', spellcheck: false, autocomplete: 'off' });
+  const input = h('input', { type: 'search', placeholder: 'Search models…', 'aria-label': 'Search models', spellcheck: false, autocomplete: 'off' });
   const tabs = h('div', { class: 'mp-tabs' });
   const spacer = h('div', { class: 'mp-spacer' });
   const slice = h('div', { class: 'mp-slice' });
   const listEl = h('div', { class: 'mp-list', tabIndex: -1 }, spacer, slice);
   const status = h('span', { class: 'muted' });
   const refreshBtn = h('button', { class: 'link', onclick: () => load(true) }, 'Refresh');
-  const panel = h('div', { class: 'mp-panel' }, tabs, input, listEl, h('div', { class: 'mp-foot' }, status, refreshBtn));
+  const panel = h('div', { class: 'mp-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Choose a model' },
+    h('div', { class: 'bar' }, h('strong', null, 'Choose a model'),
+      h('button', { class: 'icon', title: 'Close', 'aria-label': 'Close', onclick: () => close() }, icon('close'))),
+    tabs, input, listEl, h('div', { class: 'mp-foot' }, status, refreshBtn));
   const overlay = h('div', { class: 'overlay', onmousedown: (e) => { if (e.target === overlay) close(); } }, panel);
 
-  function close() { overlay.remove(); }
+  function close() {
+    overlay.remove();
+    if (opener?.isConnected) opener.focus();
+  }
 
   function pick(row) {
     if (row.kind === 'header') return;
@@ -70,7 +78,7 @@ export function openModelPicker(onPick) {
       onmousedown: (e) => { e.preventDefault(); pick(r); },
       onmousemove: () => { if (sel !== i) { sel = i; paint(); } },
     },
-    h('div', { class: 'mp-name' }, r.kind === 'custom' ? `Use “${r.id}”` : r.name || r.id),
+    h('div', { class: 'mp-name' }, h('span', null, r.kind === 'custom' ? `Use “${r.id}”` : r.name || r.id), cur.providerId === r.providerId && cur.model === r.id && icon('check')),
     h('div', { class: 'mp-sub' }, r.kind === 'custom' ? 'Custom model id' : [r.name ? r.id : '', ...meta].filter(Boolean).join(' · ')));
   }
 
