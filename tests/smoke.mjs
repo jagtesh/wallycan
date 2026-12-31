@@ -4,13 +4,14 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { testConnections } from './connections.mjs';
 
-const root = process.argv[3] ? path.resolve(process.argv[3]) : fileURLToPath(new URL('../', import.meta.url));
+const root = path.resolve(process.argv[3] || fileURLToPath(new URL('../', import.meta.url)));
 const { version } = JSON.parse(readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 const bin = process.argv[2];
 if (!bin) { console.error('usage: node tests/smoke.mjs <chromium binary> [extension directory]'); process.exit(2); }
@@ -183,7 +184,7 @@ function connect(wsUrl) {
   });
 }
 
-async function until(fn, what, ms = 15000) {
+async function until(fn, what, ms = 30000) {
   const end = Date.now() + ms;
   for (;;) {
     if (launchError) throw launchError;
@@ -200,23 +201,22 @@ try {
   port = await until(async () => parseInt(readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8'), 10), 'browser debugging port');
   const browser = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
   console.log(`Testing WallyCan ${version} on ${browser.Browser}`);
-  // Chromium ships component extensions too; find ours by manifest name.
-  const extId = await until(async () => {
-    for (const t of (await targets()).filter((x) => x.type === 'service_worker')) {
-      const c = await connect(t.webSocketDebuggerUrl);
-      const name = await c.evaluate('chrome.runtime.getManifest().name').catch(() => '');
-      c.close();
-      if (name === 'WallyCan') return new URL(t.url).host;
-    }
-  }, 'extension service worker');
-  console.log('extension loaded:', extId);
+  // An unpacked extension's id is a hash of its folder. Asking its worker instead is a race: a
+  // worker that is still starting on a slow machine can leave the question unanswered.
+  const extId = [...createHash('sha256').update(realpathSync(root)).digest('hex').slice(0, 32)]
+    .map((c) => String.fromCharCode(97 + parseInt(c, 16))).join('');
   const pageTab = (await targets()).find((t) => t.url === `${base}/page`);
   assert.ok(pageTab, 'test page open');
 
   const created = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })).json();
   const host = await connect(created.webSocketDebuggerUrl); // the immutable host page (panel.html)
   await host.send('Runtime.enable');
-  await host.send('Page.navigate', { url: `chrome-extension://${extId}/panel.html` });
+  await until(async () => { // the page is an error page until the extension has loaded
+    await host.send('Page.navigate', { url: `chrome-extension://${extId}/panel.html` });
+    await sleep(300);
+    return await host.evaluate(`globalThis.chrome?.runtime?.getManifest?.().name`) === 'WallyCan';
+  }, `extension ${extId}`);
+  console.log('extension loaded:', extId);
 
   // The app itself runs in a sandboxed frame, which is a separate debugging target.
   const appTargets = async () => (await targets()).filter((t) => t.type === 'iframe' && t.url.endsWith('/app.html'));
