@@ -161,7 +161,16 @@ function connect(wsUrl) {
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
     return r.result.value;
   };
-  return new Promise((resolve) => { ws.onopen = () => resolve({ send, evaluate, errors, close: () => ws.close() }); });
+  return new Promise((resolve, reject) => {
+    ws.onopen = () => resolve({ send, evaluate, errors, close: () => ws.close() });
+    // The target can go away at any time. Without this its unanswered calls would wait forever.
+    ws.onerror = ws.onclose = () => {
+      const gone = new Error('The debugging target closed');
+      reject(gone);
+      for (const p of pending.values()) p.reject(gone);
+      pending.clear();
+    };
+  });
 }
 
 async function until(fn, what, ms = 15000) {
@@ -203,12 +212,16 @@ try {
   const appTargets = async () => (await targets()).filter((t) => t.type === 'iframe' && t.url.endsWith('/app.html'));
   let appTargetId = null;
   async function attachApp(what = 'app frame') {
-    const t = await until(async () => { const l = await appTargets(); return l.length === 1 && l[0].id !== appTargetId && l[0]; }, what);
-    appTargetId = t.id;
-    const c = await connect(t.webSocketDebuggerUrl);
-    await c.send('Runtime.enable');
-    await until(() => c.evaluate(`!!document.getElementById('view')?.children.length && typeof __import === 'function'`), `${what} to render`);
-    return c;
+    // A frame that fails to start is discarded, sometimes just after we attach to it: then take the next one.
+    return until(async () => {
+      const l = await appTargets();
+      if (l.length !== 1 || l[0].id === appTargetId) return null;
+      const c = await connect(l[0].webSocketDebuggerUrl);
+      await c.send('Runtime.enable');
+      if (!await c.evaluate(`!!document.getElementById('view')?.children.length && typeof __import === 'function'`)) { c.close(); return null; }
+      appTargetId = l[0].id;
+      return c;
+    }, `${what} to render`);
   }
   let panel = await attachApp();
   await until(() => panel.evaluate(`!!document.querySelector('.welcome')`), 'panel boot');
