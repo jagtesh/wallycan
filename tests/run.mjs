@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 import { createZip, readZip } from '../host/zip.js';
 import { indexModels, searchModels } from '../app/js/search.js';
 import { lineDiff } from '../host/vcs.js';
-import { describe, outcome, argPreview, groupSteps } from '../app/js/activity.js';
+import { describe, outcome, argPreview } from '../app/js/activity.js';
+import { groupSteps } from '../app/js/steps.js';
 
 const enc = new TextEncoder(), dec = new TextDecoder();
 

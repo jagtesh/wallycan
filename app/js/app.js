@@ -1,7 +1,7 @@
 // Side panel shell: chat, conversation drawer, trajectory view, view switching.
 import { h, md, toast, download, fileToDataURL, fmtTime, fmtMs, fmtNum, ask, glide, empty, copyButton } from './dom.js';
 import { icon, logo, fillIcons } from './icons.js';
-import { describe, outcome, argPreview, groupSteps } from './activity.js';
+import { describe, outcome, argPreview } from './activity.js';
 import { S, loadSettings, loadIndex, newConv, loadConv, deleteConv, providerById, seedBuiltinSkills, loadSession, saveSession } from './state.js';
 import { AgentRun } from './agent.js';
 import { openModelPicker } from './modelpicker.js';
@@ -11,6 +11,7 @@ import { applyFont } from './fonts.js';
 import { renderSkills } from './skills.js';
 import { renderMemory } from './memory.js';
 import { renderWidgets } from './widgetgallery.js';
+import { groupSteps } from './steps.js';
 
 const $ = (id) => document.getElementById(id);
 const view = $('view');

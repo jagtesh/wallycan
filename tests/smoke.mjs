@@ -886,28 +886,6 @@ try {
   assert.equal(await panel.evaluate(`document.querySelector('#input').value`),'unfinished new chat');
   console.log('✓ unsent chats reopen from the drawer');
 
-  await click('btn-new');
-  await sendText('Show Markdown');
-  await idle();
-  assert.deepEqual(await panel.evaluate(`(() => {
-    const block = document.querySelector('.md .table-scroll');
-    const cell = block.querySelector('tbody td:last-child');
-    const quote = block.nextElementSibling;
-    return [block.querySelectorAll('tr').length, cell.textContent, getComputedStyle(cell).textAlign,
-      quote.tagName, quote.querySelector('b').textContent, quote.innerText.includes('continued')];
-  })()`), [2, '2', 'right', 'BLOCKQUOTE', 'important', true]);
-  console.log('✓ streamed Markdown separates aligned tables and multiline quotes');
-
-  await click('btn-new');
-  await sendText('Stream tool');
-  await until(() => panel.evaluate(`!!document.querySelector('.live .reasoning')`), 'reasoning before tool');
-  await panel.evaluate(`window.disclosure = document.querySelector('.live .reasoning'); disclosure.querySelector('summary').click()`);
-  await until(() => panel.evaluate(`!!document.querySelector('.live .tool')`), 'tool arguments streaming');
-  assert.ok(await panel.evaluate(`disclosure.isConnected && disclosure.open && !document.querySelector('.live .typing')`));
-  await idle();
-  assert.ok(await panel.evaluate(`document.querySelector('.reasoning').open`));
-  console.log('✓ thinking stays open as tool arguments stream in');
-
   // --- a long run of tool calls folds into one line that keeps counting ---
   await click('btn-new');
   await sendText('Many steps');
@@ -934,6 +912,28 @@ try {
   await panel.evaluate(`document.querySelector('.steps').click()`);
   assert.equal((await steps()).cards, 0);
   console.log('✓ long runs of tool calls fold into a live summary and open on demand');
+
+  await click('btn-new');
+  await sendText('Show Markdown');
+  await idle();
+  assert.deepEqual(await panel.evaluate(`(() => {
+    const block = document.querySelector('.md .table-scroll');
+    const cell = block.querySelector('tbody td:last-child');
+    const quote = block.nextElementSibling;
+    return [block.querySelectorAll('tr').length, cell.textContent, getComputedStyle(cell).textAlign,
+      quote.tagName, quote.querySelector('b').textContent, quote.innerText.includes('continued')];
+  })()`), [2, '2', 'right', 'BLOCKQUOTE', 'important', true]);
+  console.log('✓ streamed Markdown separates aligned tables and multiline quotes');
+
+  await click('btn-new');
+  await sendText('Stream tool');
+  await until(() => panel.evaluate(`!!document.querySelector('.live .reasoning')`), 'reasoning before tool');
+  await panel.evaluate(`window.disclosure = document.querySelector('.live .reasoning'); disclosure.querySelector('summary').click()`);
+  await until(() => panel.evaluate(`!!document.querySelector('.live .tool')`), 'tool arguments streaming');
+  assert.ok(await panel.evaluate(`disclosure.isConnected && disclosure.open && !document.querySelector('.live .typing')`));
+  await idle();
+  assert.ok(await panel.evaluate(`document.querySelector('.reasoning').open`));
+  console.log('✓ thinking stays open as tool arguments stream in');
 
   // The machine may ask for reduced motion (CI does), which rightly stops the animation checked here.
   await panel.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });

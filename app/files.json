@@ -19,6 +19,7 @@
   "js/settings.js",
   "js/skills.js",
   "js/state.js",
+  "js/steps.js",
   "js/store.js",
   "js/tools.js",
   "js/websearch.js",
