@@ -7,11 +7,12 @@ export const OPENROUTER_URL = 'https://openrouter.ai/api/v1';
 
 const DEFAULTS = {
   version: 1,
+  // These two are always listed; anything else is an OpenAI-compatible server the user added.
   providers: [
+    { id: 'chatgpt', type: 'chatgpt', name: 'ChatGPT', baseUrl: 'chatgpt:' }, // answered by the host, which holds the sign-in
     { id: 'openrouter', type: 'openrouter', name: 'OpenRouter', baseUrl: OPENROUTER_URL, apiKey: '' },
-    { id: 'openai-compat', type: 'openai', name: 'OpenAI-compatible', baseUrl: 'http://localhost:11434/v1', apiKey: '', extraHeaders: '' },
   ],
-  current: { providerId: 'openrouter', model: '' },
+  current: { providerId: '', model: '' },
   recents: [],            // [{ providerId, model, name }] most recent first
   tools: {},              // toolName → 'auto' | 'ask' | 'off' (overrides defaults)
   mcpServers: [],         // [{ id, name, url, headers, enabled }]
@@ -28,8 +29,8 @@ const DEFAULTS = {
 
 export const RECENTS_MAX = 5;
 
-/** S.settings, S.index (conversation list), S.conv (open conversation), S.run (active AgentRun) */
-export const S = { settings: null, index: [], conv: null, runs: new Map(), get run() { return this.runs.get(this.conv?.id); } };
+/** S.settings, S.chatgpt ({ connected, email }), S.index (conversation list), S.conv (open conversation), S.run (active AgentRun) */
+export const S = { settings: null, chatgpt: null, index: [], conv: null, runs: new Map(), get run() { return this.runs.get(this.conv?.id); } };
 
 export const uid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -37,7 +38,15 @@ export const uid = () => `${Date.now().toString(36)}-${Math.random().toString(36
 export async function loadSettings() {
   const saved = await fs.readJSON('settings.json', {});
   const s = { ...structuredClone(DEFAULTS), ...saved };
-  if (!s.providers.some((p) => p.id === 'openrouter')) s.providers.unshift(structuredClone(DEFAULTS.providers[0]));
+  s.providers = [...DEFAULTS.providers.map((d) => s.providers.find((p) => p.id === d.id) || structuredClone(d)),
+    ...s.providers.filter((p) => !DEFAULTS.providers.some((d) => d.id === p.id))];
+  // Versions up to 0.4.2 listed a local server for everyone. Drop it if it was never set up or used.
+  const old = s.providers.find((p) => p.id === 'openai-compat');
+  if (old && old.name === 'OpenAI-compatible' && old.baseUrl === 'http://localhost:11434/v1' && !old.apiKey && !old.extraHeaders
+    && ![s.current, ...s.recents].some((r) => r.providerId === old.id) && !await fs.exists(`cache/models-${old.id}.json`)) {
+    s.providers = s.providers.filter((p) => p !== old);
+  }
+  S.chatgpt = await rpc('account').catch(() => null);
   S.settings = s;
   return s;
 }
@@ -49,6 +58,9 @@ export function saveSettings() {
 }
 
 export const providerById = (id) => S.settings.providers.find((p) => p.id === id);
+export const isConnected = (p) => (p?.type === 'chatgpt' ? !!S.chatgpt?.connected : p?.type === 'openrouter' ? !!p.apiKey : !!p?.baseUrl);
+/** Can a message be sent with the current selection? */
+export const isReady = () => !!S.settings.current.model && isConnected(providerById(S.settings.current.providerId));
 
 export function rememberModel(providerId, model, name) {
   const s = S.settings;

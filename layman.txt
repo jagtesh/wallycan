@@ -18,9 +18,10 @@ WallyCan to change its own appearance or add a feature to the panel.
 
 WHICH AI DOES IT USE?
 
-You choose the AI model. It can run on your computer or at an online
-provider that may charge per request. It needs to support tool calls so
-it can ask WallyCan to do things in the browser.
+You choose. If you pay for ChatGPT Plus or Pro, sign in and WallyCan uses
+that plan. Or sign in to OpenRouter, which offers many models and charges
+for what you use. If you have an API key or run a model on your own
+computer, you can use that instead.
 
 
 WHAT CAN IT SEE AND DO?
@@ -44,9 +45,9 @@ receive saved notes, web addresses, page text and screenshots. Websites,
 search engines and other services you use receive their own requests,
 even when the model runs on your computer.
 
-WallyCan saves provider keys in the browser without encrypting them.
-Settings → Your data lets you download a backup. It leaves out the keys
-in your provider settings by default. Keep the backup private because
+WallyCan saves sign-ins and keys in the browser without encrypting them.
+Settings → Your data lets you download a backup. It leaves out your
+ChatGPT sign-in, and leaves out provider keys unless you include them. Keep the backup private because
 it still contains chats and notes.
 
 

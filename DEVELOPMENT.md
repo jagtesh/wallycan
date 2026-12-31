@@ -45,6 +45,7 @@ The [GitHub Actions workflow](.github/workflows/checks.yml) runs the inventory c
 | [app-boot.js](app-boot.js) | Load the app’s HTML, CSS and JavaScript into the sandboxed app frame using blob URLs and an import map. |
 | [app/js/app.js](app/js/app.js) and [agent.js](app/js/agent.js) | Render the panel, manage conversations, prepare model requests and dispatch tools. |
 | [host/bridge.js](host/bridge.js) | Handle requests from the app for extension APIs, storage, network access, debugging and version history. |
+| [host/signin.js](host/signin.js) and [host/chatgpt.js](host/chatgpt.js) | Sign in to OpenRouter and ChatGPT, hold the ChatGPT tokens and send requests that use a ChatGPT plan. |
 | [runner.js](runner.js) and [host/coderunner.js](host/coderunner.js) | Run browser scripts and skill code in a separate frame. Route tab operations back through the initiating chat. |
 
 On first launch, the host copies the files in [app/](app/) into the extension’s Origin Private File System (OPFS). Subsequent launches compare the packaged tree with the previous factory version. An unmodified copy updates automatically. [host/supersedes.json](host/supersedes.json) lists specific clean local versions whose changes have already been incorporated into the package. Other custom versions stay active until the user chooses an update.
@@ -63,10 +64,21 @@ For diagnostics, `app_logs` captures console output and errors, `app_js` runs co
 
 ## Browser and model behavior
 
-- [worktabs.js](app/js/worktabs.js) tracks tab ownership in memory. [tools.js](app/js/tools.js) defines tool schemas and default permissions. Page interaction uses [chrome.debugger](host/cdp.js). The [WebMCP shim](webmcp-shim.js) records tools registered by a page. Remote MCP connections use [mcp.js](app/js/mcp.js).
+- [worktabs.js](app/js/worktabs.js) tracks tab ownership in memory. [tools.js](app/js/tools.js) defines tool schemas and default permissions. [activity.js](app/js/activity.js) gives each tool the plain-language name shown in chats, approvals and settings; the unit suite fails if one is missing. Page interaction uses [chrome.debugger](host/cdp.js). The [WebMCP shim](webmcp-shim.js) records tools registered by a page. Remote MCP connections use [mcp.js](app/js/mcp.js).
 - [websearch.js](app/js/websearch.js) collects up to eight visible candidates after a page load of up to 15 seconds. The built-in reader ranks candidates by number with a 48-token output limit and a nine-second deadline. The app attaches original URLs locally. Custom reader instructions receive compact JSON with links and snippets and a 320-token limit. Edited and deleted skills survive upgrades. Deleting `search-results` disables this search path.
 - [Built-in skills](app/js/builtin-skills.js) also cover memory, skill creation and app modification. At up to 6,000 characters of note content, memory goes into the prompt in full. Above that threshold the model gets an index and can request individual notes.
 - For long chats, [agent.js](app/js/agent.js) trims older tool output and arguments, removes older images and can omit the oldest messages from requests. The saved conversation remains available. **Settings → Agent** sets an approximate character budget.
+
+## Connections
+
+[connections.js](app/js/connections.js) offers the ways to connect. None may need anything installed outside Chrome, or a client secret.
+
+- **Sign-in** opens the provider's page in a tab. Both providers return to a loopback address. [signin.js](host/signin.js) reads that redirect, blocks it with a session rule for the tab and closes the tab, so nothing listens on the port.
+- **ChatGPT** uses OpenAI's [plan usage flow for open-source apps](https://developers.openai.com/siwc/token-sharing-open-source). Each install registers its own client. Tokens stay in the host, in IndexedDB. The app sees only the account's email address and sends Chat Completions requests to `chatgpt:/…`, which [responses.js](host/responses.js) translates to the Responses API. That preview has [limits](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations), such as no output cap.
+- **OpenRouter** uses its [PKCE flow](https://openrouter.ai/docs/guides/overview/auth/oauth) and stores the resulting API key like any other provider key.
+- **Claude, Antigravity and Grok plans** are left out, as checked in December 2026. [Anthropic](https://code.claude.com/docs/en/legal-and-compliance) and [Google](https://antigravity.google/terms) forbid using plan sign-ins in other apps. [Grok's OAuth](https://docs.grok.com/build/agents-window/security/oauth-applications) is limited to selected partners and needs a client secret.
+
+[tests/connections.mjs](tests/connections.mjs) plays both providers in the smoke suite.
 
 ## OPFS layout
 

@@ -1,8 +1,10 @@
 // node tests/run.mjs — unit tests for the pure modules (no browser needed).
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createZip, readZip } from '../host/zip.js';
 import { indexModels, searchModels } from '../app/js/search.js';
 import { lineDiff } from '../host/vcs.js';
+import { describe, outcome, argPreview } from '../app/js/activity.js';
 
 const enc = new TextEncoder(), dec = new TextDecoder();
 
@@ -43,6 +45,22 @@ const enc = new TextEncoder(), dec = new TextDecoder();
   const per = (performance.now() - t) / 5;
   console.log(`search over 20k models: ${per.toFixed(2)} ms/query`);
   assert.ok(per < 30);
+}
+
+// plain-language activity names
+{
+  const tools = readFileSync(new URL('../app/js/tools.js', import.meta.url), 'utf8');
+  const names = [...tools.matchAll(/^\s+name: '(\w+)', risk: /gm)].map((m) => m[1]);
+  assert.ok(names.length > 40);
+  for (const n of names) assert.notEqual(describe(n).does, `use ${n}`, `${n} has a plain-language name in app/js/activity.js`);
+  assert.deepEqual(describe('mcp_docs_find'), { icon: 'plug', does: 'use mcp_docs_find', doing: 'Using mcp_docs_find', title: 'Use mcp_docs_find' });
+  assert.equal(outcome({ content: 'Error: this is page text, not a failure' }), '');
+  assert.equal(outcome({ _error: true, content: 'Error: the user declined this action. Do not retry it.' }), 'Declined');
+  assert.equal(outcome({ _error: true, content: 'Not run: stopped by the user.' }), 'Stopped');
+  assert.equal(outcome({ _error: true, content: 'Error: Interrupted by new user instructions.' }), 'Stopped');
+  assert.equal(outcome({ _error: true, content: 'Error: Unknown or stale ref 4.' }), 'Failed');
+  assert.equal(argPreview('{"tabId":4,"url":"https://www.example.com/a"}'), 'example.com/a');
+  assert.equal(argPreview('{"url":"https://exa'), '', 'arguments still streaming');
 }
 
 // line diff
@@ -225,5 +243,80 @@ const { prepareMessages } = await import('../app/js/agent.js');
   assert.match(last[2].content, /^thinking \d+$/, 'what was said is kept');
   assert.ok(last.at(-1).content.length > 3000, 'recent results are untouched');
   assert.equal(compactionCutoff(conv.messages.slice(0, 5), budget, { compactBefore: 99 }).cut, 5, 'cutoff is clamped when messages were removed');
+}
+
+// Chat Completions ⇄ Responses, for requests that use a ChatGPT plan
+{
+  const { toResponses, toChunks, collect, errorText } = await import('../host/responses.js');
+  const stream = (events) => new Blob([events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join('')]).stream();
+  const all = async (gen) => { const out = []; for await (const c of gen) out.push(c); return out; };
+
+  const r = toResponses({
+    model: 'm', max_tokens: 48, tools: [{ type: 'function', function: { name: 'f', parameters: { type: 'object' } } }],
+    messages: [{ role: 'system', content: 'Rules' }, { role: 'user', content: [{ type: 'text', text: 'see' }, { type: 'image_url', image_url: { url: 'data:x' } }] },
+      { role: 'assistant', content: 'ok', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'f', arguments: '{"a":1}' } }] }, { role: 'tool', tool_call_id: 'c1', content: 'done' }],
+  });
+  assert.equal(r.instructions, 'Rules');
+  assert.deepEqual(r.input.map((i) => i.type || i.role), ['additional_tools', 'user', 'assistant', 'function_call', 'function_call_output']);
+  assert.deepEqual(r.input[1].content, [{ type: 'input_text', text: 'see' }, { type: 'input_image', image_url: 'data:x', detail: 'auto' }]);
+  for (const k of ['max_output_tokens', 'max_tokens', 'tools', 'temperature', 'stream_options']) assert.ok(!(k in r), `${k} is not accepted on this route`);
+
+  // Saved output is replayed only to the account and model it came from, with the call's current arguments.
+  const saved = { role: 'assistant', content: 'hi', tool_calls: [{ id: 'c1', function: { name: 'f', arguments: '{"b":2}' } }],
+    reasoning_details: [{ type: 'openai.responses', source: 'x/m', items: [{ type: 'reasoning', encrypted_content: 'E' }, { type: 'message', role: 'assistant', content: [] }, { type: 'function_call', call_id: 'c1', name: 'f' }] }] };
+  assert.deepEqual(toResponses({ model: 'm', messages: [saved] }, 'x/m').input.map((i) => i.arguments || i.type), ['reasoning', 'message', '{"b":2}']);
+  assert.deepEqual(toResponses({ model: 'n', messages: [saved] }, 'x/n').input.map((i) => i.type || i.role), ['assistant', 'function_call']);
+
+  const cut = await all(toChunks(stream([{ type: 'response.output_text.delta', delta: 'par' }])));
+  assert.ok(!cut.some((c) => c.choices[0].finish_reason), 'a stream that was cut off is not reported as finished');
+  await assert.rejects(collect(toChunks(stream([{ type: 'response.output_text.delta', delta: 'par' }]))), /ended early/);
+  const long = await all(toChunks(stream([{ type: 'response.incomplete', response: { incomplete_details: { reason: 'max_output_tokens' } } }])));
+  assert.equal(long.at(-1).choices[0].finish_reason, 'length');
+  const bad = await all(toChunks(stream([{ type: 'response.failed', response: { error: { code: 'subscription_sharing_usage_limit_exceeded' } } }])));
+  assert.match(bad[0].error.message, /^ChatGPT usage limit reached/);
+  assert.equal(errorText({ detail: 'Region not supported' }, 403), 'ChatGPT: Region not supported');
+}
+// ID token checks
+{
+  const { verifyIdToken } = await import('../host/chatgpt.js');
+  const { idToken, jwk } = await import('./connections.mjs');
+  const claims = { iss: 'https://auth.openai.com', aud: 'me', sub: 'u', exp: Date.now() / 1000 + 60, nonce: 'n' };
+  const want = { keys: [jwk], clientId: 'me', nonce: 'n' };
+  assert.equal((await verifyIdToken(idToken(claims), want)).sub, 'u');
+  for (const [change, why] of [[{ iss: 'https://evil.example' }, /issuer/], [{ aud: 'other' }, /audience/], [{ nonce: 'x' }, /nonce/], [{ exp: 1 }, /expired/], [{ exp: undefined }, /expired/], [{ sub: '' }, /subject/]]) {
+    await assert.rejects(verifyIdToken(idToken({ ...claims, ...change }), want), why);
+  }
+  const [head, , sig] = idToken(claims).split('.');
+  await assert.rejects(verifyIdToken(`${head}.${Buffer.from(JSON.stringify({ ...claims, sub: 'admin' })).toString('base64url')}.${sig}`, want), /signature/);
+  await assert.rejects(verifyIdToken(idToken(claims, { alg: 'none', kid: 'k1' }), want), /signing key/);
+}
+// sign-in callback address and saved output for other providers
+{
+  const { isCallback } = await import('../host/signin.js');
+  assert.ok(isCallback('http://127.0.0.1:1455/auth/callback?code=1', 'http://127.0.0.1:1455/auth/callback'));
+  assert.ok(!isCallback('http://127.0.0.1:1455/auth/callback2?code=1', 'http://127.0.0.1:1455/auth/callback'));
+  assert.ok(!isCallback('https://e.com/?r=http://127.0.0.1:1455/auth/callback', 'http://127.0.0.1:1455/auth/callback'));
+}
+// upgrading from 0.4.2: the local server everyone was given goes away only if it was never used
+{
+  const { loadSettings } = await import('../app/js/state.js');
+  const router = { id: 'openrouter', type: 'openrouter', name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', apiKey: 'sk-mine' };
+  const local = { id: 'openai-compat', type: 'openai', name: 'OpenAI-compatible', baseUrl: 'http://localhost:11434/v1', apiKey: '', extraHeaders: '' };
+  const load = async (saved, listed = false) => {
+    const { rpc } = HOST;
+    HOST.rpc = async (kind, { op, args } = {}) => (op === 'readJSON' && args[0] === 'settings.json' ? structuredClone(saved) : op === 'exists' ? listed : null);
+    try { return await loadSettings(); } finally { HOST.rpc = rpc; }
+  };
+  const ids = (s) => s.providers.map((p) => p.id);
+  const base = { providers: [router, local], current: { providerId: 'openrouter', model: 'm' }, recents: [] };
+  const s = await load(base);
+  assert.deepEqual(ids(s), ['chatgpt', 'openrouter']);
+  assert.equal(s.providers[1].apiKey, 'sk-mine');
+  assert.deepEqual(s.current, base.current);
+  const kept = ['chatgpt', 'openrouter', 'openai-compat'];
+  assert.deepEqual(ids(await load({ ...base, current: { providerId: 'openai-compat', model: 'm' } })), kept, 'in use');
+  assert.deepEqual(ids(await load({ ...base, recents: [{ providerId: 'openai-compat', model: 'm' }] })), kept, 'used recently');
+  assert.deepEqual(ids(await load(base, true)), kept, 'has answered before');
+  assert.deepEqual(ids(await load({ ...base, providers: [router, { ...local, baseUrl: 'http://box:8000/v1' }] })), kept, 'edited');
 }
 console.log('all tests passed');

@@ -1,5 +1,6 @@
 // Skills view: browse, edit, import and export the procedures the agent has saved.
-import { h, toast, download, pickFile, fmtTime } from './dom.js';
+import { h, toast, download, pickFile, fmtTime, empty } from './dom.js';
+import { icon } from './icons.js';
 import { listSkills, saveSkill, deleteSkill, getSkill, skillSlug } from './state.js';
 
 export async function renderSkills(view) {
@@ -20,18 +21,19 @@ export async function renderSkills(view) {
   };
 
   view.replaceChildren(h('div', { class: 'page' },
-    h('p', { class: 'muted' }, 'Skills are procedures the agent saved after working out a repeatable task. They are stored locally and offered to the agent at the start of every run. You can write your own too.'),
-    h('div', { class: 'row' },
-      h('button', { class: 'primary', onclick: () => edit(view, null) }, 'New skill'),
+    h('p', { class: 'muted intro' }, 'Skills are procedures the agent saved after working out a repeatable task. They are stored locally and offered to the agent at the start of every run. You can write your own too.'),
+    h('div', { class: 'row actions' },
+      h('button', { class: 'primary', onclick: () => edit(view, null) }, icon('plus'), 'New skill'),
       h('button', { onclick: importSkills }, 'Import'),
       h('button', { disabled: !skills.length, onclick: () => download('wallycan-skills.json', JSON.stringify({ skills }, null, 2), 'application/json') }, 'Export all')),
-    !skills.length && h('p', { class: 'muted' }, 'No skills yet. Ask the agent to do something repeatable, then say “save that as a skill”.'),
+    !skills.length && empty('skill', 'No skills yet', 'Ask the agent to do something repeatable, then have it save the steps.', 'Save those steps as a skill'),
     skills.map((s) => h('div', { class: 'card clickable', onclick: () => edit(view, s) },
       h('div', { class: 'card-head' },
-        h('b', null, s.name),
-        s.code && h('span', { class: 'badge' }, 'runnable'),
-        h('span', { class: 'muted small push' }, `${s.runs || 0} runs · ${fmtTime(s.updatedAt)}`)),
-      h('div', { class: 'small' }, s.description)))));
+        h('span', { class: 'c-icon' }, icon(s.code ? 'skill' : 'page')),
+        h('button', { class: 'copen' }, s.name),
+        s.code && h('span', { class: 'badge' }, 'runnable')),
+      h('div', { class: 'small muted clamp' }, s.description),
+      h('div', { class: 'meta' }, `${s.runs ? `${s.runs} run${s.runs === 1 ? '' : 's'}` : 'Not run yet'} · updated ${fmtTime(s.updatedAt)}`)))));
 }
 
 function edit(view, skill) {
@@ -44,7 +46,7 @@ function edit(view, skill) {
   const back = () => renderSkills(view);
 
   view.replaceChildren(h('div', { class: 'page' },
-    h('div', { class: 'row' }, h('button', { class: 'link', onclick: back }, '← Skills')),
+    h('div', { class: 'row' }, h('button', { class: 'back', onclick: back }, icon('back'), 'Skills')),
     h('label', null, 'Name', name),
     h('label', null, 'Description', description),
     h('label', null, 'Instructions', instructions),

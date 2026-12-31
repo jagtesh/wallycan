@@ -1,7 +1,8 @@
 // Widgets view: a gallery of everything saved with widget_show, rendered live like in the chat.
 // A widget runs in the same sandboxed srcdoc frame the chat uses (keyboard bridge, pointer lock),
 // so it behaves exactly as it does in a conversation. Widgets that expect data get window.DUMMY_DATA.
-import { h, toast, fmtTime } from './dom.js';
+import { h, toast, fmtTime, empty } from './dom.js';
+import { icon } from './icons.js';
 import { listWidgets, getWidget, deleteWidget } from './widgets.js';
 
 // Injected into every widget on the stage, before its own markup. A widget can ignore it.
@@ -42,12 +43,12 @@ export async function renderWidgets(view, { liveWidgets, withBridge, killWidgetF
     leave();
     view.scrollTop = 0;
     view.replaceChildren(h('div', { class: 'page' },
-      h('p', { class: 'muted' },
-        'Widgets saved from chats, rendered live. Click one to open it; it runs exactly as it does in a conversation.'),
-      !widgets.length && h('p', { class: 'muted' },
-        'No saved widgets yet. Ask for one with widget_show, then say “save that as a widget” — it will show up here.'),
+      widgets.length > 0 && h('p', { class: 'muted intro' },
+        'Widgets saved from chats. Open one and it runs exactly as it does in a conversation.'),
+      !widgets.length && empty('widget', 'No saved widgets yet', 'Widgets are small interactive tools built in a chat. Ask for one, then have it saved here.',
+        'Build a unit converter for baking temperatures and save it as a widget'),
       h('div', { class: 'wg-grid' }, widgets.map((w) => h('div', { class: 'card clickable wg-card', onclick: () => open(w.name) },
-        h('div', { class: 'wg-card-title' }, w.title || w.name),
+        h('div', { class: 'card-head' }, h('span', { class: 'c-icon' }, icon('widget')), h('button', { class: 'copen' }, w.title || w.name)),
         w.description && h('div', { class: 'small muted clamp wg-card-desc' }, w.description),
         h('div', { class: 'wg-meta small muted' },
           h('span', { class: 'mono' }, w.name),
@@ -92,7 +93,7 @@ export async function renderWidgets(view, { liveWidgets, withBridge, killWidgetF
 
     card.append(
       h('div', { class: 'widget-bar' },
-        h('span', { class: 'widget-ico' }, '◨'),
+        icon('widget', 'widget-ico'),
         h('span', { class: 'widget-title' }, w.title || w.name),
         h('button', { class: 'link', title: 'Show the widget’s source', onclick: () => card.classList.toggle('open') }, 'Source'),
         h('button', { class: 'link', title: 'Open in its own tab', onclick: () => {
@@ -109,7 +110,7 @@ export async function renderWidgets(view, { liveWidgets, withBridge, killWidgetF
 
     view.replaceChildren(h('div', { class: 'page' },
       h('div', { class: 'row wg-head' },
-        h('button', { class: 'link', onclick: grid }, '← Widgets'),
+        h('button', { class: 'back', onclick: grid }, icon('back'), 'Widgets'),
         h('span', { class: 'mono small muted push' }, w.name)),
       h('h3', { class: 'wg-title' }, w.title || w.name),
       w.description && h('p', { class: 'muted small wg-desc' }, w.description),

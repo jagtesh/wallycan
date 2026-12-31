@@ -4,12 +4,14 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { testConnections } from './connections.mjs';
 
-const root = process.argv[3] ? path.resolve(process.argv[3]) : fileURLToPath(new URL('../', import.meta.url));
+const root = path.resolve(process.argv[3] || fileURLToPath(new URL('../', import.meta.url)));
 const { version } = JSON.parse(readFileSync(path.join(root, 'manifest.json'), 'utf8'));
 const bin = process.argv[2];
 if (!bin) { console.error('usage: node tests/smoke.mjs <chromium binary> [extension directory]'); process.exit(2); }
@@ -137,7 +139,9 @@ let port;
 const chrome = spawn(bin, [
   '--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-port=0',
   `--disable-extensions-except=${root}`, `--load-extension=${root}`,
-  '--no-first-run', '--no-default-browser-check', `${base}/page`,
+  '--no-first-run', '--no-default-browser-check',
+  '--use-mock-keychain', '--password-store=basic', // the real keychain can block start-up where nobody can answer its prompt
+  `${base}/page`,
 ], { stdio: 'ignore' });
 let launchError;
 chrome.on('error', (error) => { launchError = error; });
@@ -155,16 +159,32 @@ function connect(wsUrl) {
     else if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
     else if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push(m.params.args.map((a) => a.value ?? a.description).join(' '));
   };
-  const send = (method, params = {}) => new Promise((resolve, reject) => { pending.set(++id, { resolve, reject }); ws.send(JSON.stringify({ id, method, params })); });
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const n = ++id;
+    // A stalled browser must fail the suite, not leave it waiting for good.
+    const timer = setTimeout(() => { pending.delete(n); reject(new Error(`${method} got no answer within 90 s`)); }, 90000);
+    const done = (fn) => (v) => { clearTimeout(timer); fn(v); };
+    pending.set(n, { resolve: done(resolve), reject: done(reject) });
+    ws.send(JSON.stringify({ id: n, method, params }));
+  });
   const evaluate = async (expression) => {
     const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
     return r.result.value;
   };
-  return new Promise((resolve) => { ws.onopen = () => resolve({ send, evaluate, errors, close: () => ws.close() }); });
+  return new Promise((resolve, reject) => {
+    ws.onopen = () => resolve({ send, evaluate, errors, close: () => ws.close() });
+    // The target can go away at any time. Without this its unanswered calls would wait forever.
+    ws.onerror = ws.onclose = () => {
+      const gone = new Error('The debugging target closed');
+      reject(gone);
+      for (const p of pending.values()) p.reject(gone);
+      pending.clear();
+    };
+  });
 }
 
-async function until(fn, what, ms = 15000) {
+async function until(fn, what, ms = 30000) {
   const end = Date.now() + ms;
   for (;;) {
     if (launchError) throw launchError;
@@ -181,34 +201,37 @@ try {
   port = await until(async () => parseInt(readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8'), 10), 'browser debugging port');
   const browser = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
   console.log(`Testing WallyCan ${version} on ${browser.Browser}`);
-  // Chromium ships component extensions too; find ours by manifest name.
-  const extId = await until(async () => {
-    for (const t of (await targets()).filter((x) => x.type === 'service_worker')) {
-      const c = await connect(t.webSocketDebuggerUrl);
-      const name = await c.evaluate('chrome.runtime.getManifest().name').catch(() => '');
-      c.close();
-      if (name === 'WallyCan') return new URL(t.url).host;
-    }
-  }, 'extension service worker');
-  console.log('extension loaded:', extId);
+  // An unpacked extension's id is a hash of its folder. Asking its worker instead is a race: a
+  // worker that is still starting on a slow machine can leave the question unanswered.
+  const extId = [...createHash('sha256').update(realpathSync(root)).digest('hex').slice(0, 32)]
+    .map((c) => String.fromCharCode(97 + parseInt(c, 16))).join('');
   const pageTab = (await targets()).find((t) => t.url === `${base}/page`);
   assert.ok(pageTab, 'test page open');
 
   const created = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })).json();
   const host = await connect(created.webSocketDebuggerUrl); // the immutable host page (panel.html)
   await host.send('Runtime.enable');
-  await host.send('Page.navigate', { url: `chrome-extension://${extId}/panel.html` });
+  await until(async () => { // the page is an error page until the extension has loaded
+    await host.send('Page.navigate', { url: `chrome-extension://${extId}/panel.html` });
+    await sleep(300);
+    return await host.evaluate(`globalThis.chrome?.runtime?.getManifest?.().name`) === 'WallyCan';
+  }, `extension ${extId}`);
+  console.log('extension loaded:', extId);
 
   // The app itself runs in a sandboxed frame, which is a separate debugging target.
   const appTargets = async () => (await targets()).filter((t) => t.type === 'iframe' && t.url.endsWith('/app.html'));
   let appTargetId = null;
   async function attachApp(what = 'app frame') {
-    const t = await until(async () => { const l = await appTargets(); return l.length === 1 && l[0].id !== appTargetId && l[0]; }, what);
-    appTargetId = t.id;
-    const c = await connect(t.webSocketDebuggerUrl);
-    await c.send('Runtime.enable');
-    await until(() => c.evaluate(`!!document.getElementById('view')?.children.length && typeof __import === 'function'`), `${what} to render`);
-    return c;
+    // A frame that fails to start is discarded, sometimes just after we attach to it: then take the next one.
+    return until(async () => {
+      const l = await appTargets();
+      if (l.length !== 1 || l[0].id === appTargetId) return null;
+      const c = await connect(l[0].webSocketDebuggerUrl);
+      await c.send('Runtime.enable');
+      if (!await c.evaluate(`!!document.getElementById('view')?.children.length && typeof __import === 'function'`)) { c.close(); return null; }
+      appTargetId = l[0].id;
+      return c;
+    }, `${what} to render`);
   }
   let panel = await attachApp();
   await until(() => panel.evaluate(`!!document.querySelector('.welcome')`), 'panel boot');
@@ -225,11 +248,14 @@ try {
   assert.ok(boot.files.includes('app/js/app.js') && boot.files.includes('app/css/user.css') && !boot.files.includes('app/files.json'));
   console.log(`✓ bootstrap: unpacked ${boot.files.length} app files into OPFS, recorded factory version, app runs from OPFS in the sandbox`);
 
-  // Point the OpenAI-compatible provider at the fake server.
+  assert.equal(await panel.evaluate(`getComputedStyle(document.body).fontSize`), '13px', 'Chrome’s 75% extension page text size is overridden');
+
+  await testConnections({ panel, host, until, modelServer: base });
+
+  // Add the fake server as an OpenAI-compatible provider.
   await panel.evaluate(`(async () => {
     const st = await __import('js/state.js');
-    const p = st.providerById('openai-compat');
-    p.baseUrl = ${JSON.stringify(base + '/v1')};
+    st.S.settings.providers.push({ id: 'openai-compat', type: 'openai', name: 'OpenAI-compatible', baseUrl: ${JSON.stringify(base + '/v1')}, apiKey: '', extraHeaders: '' });
     st.rememberModel('openai-compat', 'vendor1/model-1', 'Model 1');
     return true;
   })()`);
@@ -413,7 +439,8 @@ try {
   // --- full agent run through the UI, including an approval ---
   await panel.evaluate(`(() => { const i = document.getElementById('input'); i.value = 'How many tabs?'; document.getElementById('btn-send').click(); })()`);
   await until(() => panel.evaluate(`!!document.querySelector('.approval')`), 'approval card');
-  assert.match(await panel.evaluate(`document.querySelector('.approval').textContent`), /browser_js/);
+  assert.match(await panel.evaluate(`document.querySelector('.approval').textContent`), /Allow WallyCan to run a browser script\?browser_js/);
+  assert.equal(await panel.evaluate(`document.querySelector('#status .s-text').textContent`), 'Waiting for your approval');
   await panel.evaluate(`document.querySelector('.approval .primary').click()`);
   await until(() => panel.evaluate(`document.getElementById('btn-send').textContent === 'Send' && document.querySelectorAll('.msg.assistant').length === 2`), 'run to finish');
   const run = await panel.evaluate(`(async () => {
@@ -438,6 +465,17 @@ try {
   assert.deepEqual(run.usage, { prompt: 200, completion: 40 });
   assert.equal(run.savedMsgs, 5);
   assert.deepEqual(run.index, ['How many tabs?']);
+  assert.ok(await panel.evaluate(`document.getElementById('status').hidden`), 'status line gone after the run');
+  assert.deepEqual(await panel.evaluate(`[...document.querySelectorAll('.tname')].map((e) => e.textContent)`), ['List open tabs', 'Run a browser script']);
+  await panel.send('Emulation.setFocusEmulationEnabled', { enabled: true }); // copying needs a focused page
+  const copied = await panel.send('Runtime.evaluate', { returnByValue: true, userGesture: true, expression: `(() => {
+    let text = '';
+    document.addEventListener('copy', () => { text = document.activeElement.value; }, { once: true });
+    document.querySelector('.msg:last-child .meta .copy').click();
+    return [text, document.getElementById('toast')?.textContent || ''];
+  })()` });
+  assert.deepEqual(copied.result.value, ['All done: **ok**', ''], 'a reply is copied as Markdown');
+  await panel.send('Emulation.setFocusEmulationEnabled', { enabled: false });
   // --- searching past conversations (from a new chat, so the one above is "past") ---
   await panel.evaluate(`document.getElementById('btn-new').click()`);
   const today = new Date(); const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -476,11 +514,20 @@ try {
     assert.ok(await panel.evaluate(`document.getElementById('view').children.length > 0`), `${v} view renders`);
   }
   assert.ok(await panel.evaluate(`(document.querySelector('#tabs [data-view=settings]').click(), document.querySelectorAll('.toolrow').length > 15)`));
+  assert.deepEqual(await panel.evaluate(`(() => {
+    const find = document.querySelector('input[placeholder^="Find a tool"]');
+    find.value = 'devtools protocol'; find.dispatchEvent(new Event('input'));
+    return [...document.querySelectorAll('.tools .toolrow .tid')].filter((e) => e.getClientRects().length).map((e) => e.textContent);
+  })()`), ['cdp'], 'tool filter searches descriptions too');
   await panel.evaluate(`document.getElementById('btn-history').click()`);
   assert.equal(await panel.evaluate(`document.querySelectorAll('#drawer-list .conv').length`), 1);
   assert.equal(await panel.evaluate(`document.getElementById('drawer-list').textContent.includes('false')`), false, 'no stray text in the drawer');
   await panel.evaluate(`(() => { const i = document.getElementById('drawer-search'); i.value = 'zzz'; i.dispatchEvent(new Event('input')); })()`);
   assert.equal(await panel.evaluate(`document.getElementById('drawer-list').textContent`), 'No matches.');
+  assert.deepEqual(await panel.evaluate(`(() => {
+    document.getElementById('drawer-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    return [document.getElementById('drawer').hidden, document.activeElement.id];
+  })()`), [true, 'btn-history'], 'Escape closes the drawer and returns focus');
   console.log('✓ trajectory, skills, settings, history views');
 
   if (process.env.SHOTS) { // optional screenshots at side-panel width
@@ -852,6 +899,8 @@ try {
   assert.ok(await panel.evaluate(`document.querySelector('.reasoning').open`));
   console.log('✓ thinking stays open as tool arguments stream in');
 
+  // The machine may ask for reduced motion (CI does), which rightly stops the animation checked here.
+  await panel.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
   await click('btn-new');
   await sendText('Stream slowly');
   await until(() => panel.evaluate(`!!document.querySelector('.reasoning')`), 'live disclosure');

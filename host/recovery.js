@@ -4,6 +4,7 @@
 import * as fs from './store.js';
 import * as vcs from './vcs.js';
 import { exportZip, importZip, downloadBytes, exportName } from './data.js';
+import { chatgptFetch } from './chatgpt.js';
 
 const el = (tag, props, ...kids) => {
   const e = Object.assign(document.createElement(tag), props || {});
@@ -159,7 +160,7 @@ Approach: read the error, use diff (good → worktree) to see what changed since
       if (!p || !s.current?.model) throw new Error('No model is configured in settings, so the assistant is unavailable. Use the buttons above.');
       const base = String(p.baseUrl).trim().replace(/\/+$/, '');
       for (let step = 0; step < 25; step++) {
-        const res = await fetch(`${base}/chat/completions`, {
+        const res = await (base === 'chatgpt:' ? chatgptFetch : fetch)(`${base}/chat/completions`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...(p.apiKey ? { Authorization: `Bearer ${p.apiKey.trim()}` } : {}) },
           body: JSON.stringify({ model: s.current.model, messages, tools: specs }),

@@ -1,41 +1,50 @@
 <!-- Body of the app. The loader inserts this into the page, adds css/*.css, then runs js/app.js. -->
 <header id="top">
   <div class="bar">
-    <button id="btn-history" class="icon" title="Conversations" aria-label="Conversations">☰</button>
+    <button id="btn-history" class="icon" title="Conversations" aria-label="Conversations" data-icon="menu"><span class="count" hidden></span></button>
     <div id="conv-title">New chat</div>
-    <button id="btn-new" class="icon" title="New chat" aria-label="New chat">＋</button>
+    <button id="btn-new" class="icon" title="New chat" aria-label="New chat" data-icon="plus"></button>
   </div>
-  <nav id="tabs">
+  <nav id="tabs" aria-label="Views">
     <button data-view="chat">Chat</button>
     <button data-view="trajectory">Trajectory</button>
     <button data-view="widgets">Widgets</button>
     <button data-view="skills">Skills</button>
     <button data-view="memory">Memory</button>
-    <button data-view="settings">Settings</button>
+    <button data-view="settings" class="gear" title="Settings" data-icon="settings"><span class="sr">Settings</span></button>
   </nav>
 </header>
 
 <main id="view"></main>
 
+<div id="latest" hidden><button data-icon="down">Latest</button></div>
+
 <footer id="composer">
-  <div id="pending" aria-live="polite"></div>
-  <textarea id="input" rows="1" placeholder="Ask WallyCan to do something in your browser…"></textarea>
-  <div class="row">
-    <button id="btn-model" class="model" title="Choose model"></button>
-    <button id="btn-steer" hidden title="Redirect before the next action">Steer</button>
-    <button id="btn-queue" hidden title="Send after the current turn">Queue</button>
-    <button id="btn-pause" hidden>Pause</button>
-    <button id="btn-send" class="primary">Send</button>
+  <div id="status" hidden>
+    <span class="s-mark"></span>
+    <span class="s-text" role="status"></span>
+    <span class="s-meta"></span>
+  </div>
+  <div class="box">
+    <div id="pending" aria-live="polite"></div>
+    <textarea id="input" rows="1" placeholder="Ask, or describe a task…" aria-label="Message WallyCan"></textarea>
+    <div class="row">
+      <button id="btn-model" class="model" title="Choose model"></button>
+      <button id="btn-steer" hidden title="Redirect before the next action">Steer</button>
+      <button id="btn-queue" hidden title="Send after the current turn (Enter)">Queue</button>
+      <button id="btn-pause" class="round" hidden></button>
+      <button id="btn-send" class="round primary"></button>
+    </div>
   </div>
 </footer>
 
 <aside id="drawer" hidden>
-  <div class="drawer-panel">
+  <div class="drawer-panel" role="dialog" aria-modal="true" aria-label="Conversations">
     <div class="bar">
       <strong>Conversations</strong>
-      <button id="btn-drawer-close" class="icon" aria-label="Close">✕</button>
+      <button id="btn-drawer-close" class="icon" aria-label="Close" title="Close" data-icon="close"></button>
     </div>
-    <input id="drawer-search" type="search" placeholder="Search conversations…">
+    <input id="drawer-search" type="search" placeholder="Search conversations…" aria-label="Search conversations">
     <div id="drawer-list"></div>
   </div>
 </aside>

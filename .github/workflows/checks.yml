@@ -32,4 +32,8 @@ jobs:
       - name: Test the unpacked release with a local model fixture
         env:
           CHROME: ${{ steps.chrome.outputs.chrome-path }}
-        run: node tests/smoke.mjs "$CHROME" "$RUNNER_TEMP/wallycan"
+        # setup-chrome drops the ".app" from the bundle's folder name. Without it Chrome cannot
+        # start its page processes, and every page hangs.
+        run: |
+          cp -Rc "${CHROME%/Contents/MacOS/*}" "$RUNNER_TEMP/Chrome.app"
+          node tests/smoke.mjs "$RUNNER_TEMP/Chrome.app/Contents/MacOS/${CHROME##*/}" "$RUNNER_TEMP/wallycan"

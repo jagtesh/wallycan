@@ -155,7 +155,7 @@ The app talks to the host only through \`js/host.js\` (\`rpc\`, \`hostFetch\`, \
 - \`js/app.js\` — entry point: chat view, trajectory view, drawer, view switching, session restore. Must end by calling \`HOST.ready()\`.
 - \`js/agent.js\` — the agent loop and the system prompt. \`js/tools.js\` — every tool (the \`TOOLS\` array). \`js/providers.js\` — model API. \`js/mcp.js\` — MCP client.
 - \`js/state.js\` — settings, conversations, skills, memory, search. \`js/builtin-skills.js\` — the skills installed on first run.
-- \`js/settings.js\`, \`js/skills.js\`, \`js/memory.js\`, \`js/modelpicker.js\` — the other views. \`js/dom.js\` — \`h()\` element helper, markdown, toast.
+- \`js/settings.js\`, \`js/skills.js\`, \`js/memory.js\`, \`js/modelpicker.js\` — the other views. \`js/dom.js\` — \`h()\` element helper, markdown, toast. \`js/icons.js\` — line icons (\`icon(name)\`). \`js/activity.js\` — plain-language tool names shown in the chat.
 - \`js/host.js\`, \`js/store.js\`, \`js/cdp.js\` — the bridge to the host. Leave their host-facing calls alone.
 
 Modules are ES modules with **relative imports that include the .js extension** (\`import { h } from './dom.js'\`). There is no build step and no npm.

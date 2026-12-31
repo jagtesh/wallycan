@@ -20,17 +20,22 @@ function headers(provider, json) {
   if (json) h['Content-Type'] = 'application/json';
   if (provider.apiKey) h.Authorization = `Bearer ${provider.apiKey.trim()}`;
   if (provider.type === 'openrouter') h['X-Title'] = 'WallyCan';
+  if (/^https:\/\/api\.anthropic\.com\//.test(provider.baseUrl)) {
+    h['anthropic-dangerous-direct-browser-access'] = 'true';
+    if (!json) Object.assign(h, { 'x-api-key': provider.apiKey.trim(), 'anthropic-version': '2023-06-01' }); // its model list is not in the OpenAI format
+  }
   return h;
 }
 
-function apiError(status, text) {
+function apiError(provider, status, text) {
   let msg = text;
   try {
     const j = JSON.parse(text);
     msg = j.error?.message || j.error || j.message || text;
     if (typeof msg !== 'string') msg = JSON.stringify(msg);
   } catch {}
-  const hint = status === 401 ? ' (check the API key in Settings → Providers)' : '';
+  if (provider.type === 'chatgpt') return new Error(msg); // already worded for the user by the host
+  const hint = status === 401 ? ' (check the connection in Settings → Connections)' : '';
   return new Error(`HTTP ${status}: ${String(msg).slice(0, 600)}${hint}`);
 }
 
@@ -55,7 +60,7 @@ const cachePath = (p) => `cache/models-${p.id}.json`;
 
 export async function fetchModels(provider) {
   const res = await hostFetch(`${baseUrl(provider)}/models`, { headers: headers(provider, false) });
-  if (!res.ok) throw apiError(res.status, await res.text());
+  if (!res.ok) throw apiError(provider, res.status, await res.text());
   const j = await res.json();
   const raw = Array.isArray(j) ? j : j.data || j.models || [];
   const models = raw.map(normalizeModel).filter(Boolean);
@@ -85,6 +90,14 @@ function mergeReasoningDetails(list, incoming) {
  * Resolves to { message, usage, finish }.
  */
 export async function chat({ provider, model, messages, tools, signal, onDelta, checkpoint, maxTokens }) {
+  // Output saved for replay to ChatGPT (host/responses.js) means nothing to another provider.
+  if (provider.type !== 'chatgpt') {
+    messages = messages.map((m) => {
+      if (!m.reasoning_details?.some((d) => d.type === 'openai.responses')) return m;
+      const { reasoning_details, ...rest } = m;
+      return rest;
+    });
+  }
   const body = { model, messages, stream: true, stream_options: { include_usage: true } };
   if (maxTokens) body.max_tokens = maxTokens;
   if (tools?.length) { body.tools = tools; body.tool_choice = 'auto'; }
@@ -95,11 +108,11 @@ export async function chat({ provider, model, messages, tools, signal, onDelta, 
   let res = await post();
   if (res.status === 400) {
     const t = await res.text();
-    if (!/stream_options/i.test(t)) throw apiError(400, t);
+    if (!/stream_options/i.test(t)) throw apiError(provider, 400, t);
     delete body.stream_options;
     res = await post();
   }
-  if (!res.ok) throw apiError(res.status, await res.text());
+  if (!res.ok) throw apiError(provider, res.status, await res.text());
 
   const msg = { role: 'assistant', content: '' };
   let usage = null;
