@@ -935,6 +935,8 @@ try {
   assert.equal((await steps()).cards, 0);
   console.log('✓ long runs of tool calls fold into a live summary and open on demand');
 
+  // The machine may ask for reduced motion (CI does), which rightly stops the animation checked here.
+  await panel.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
   await click('btn-new');
   await sendText('Stream slowly');
   await until(() => panel.evaluate(`!!document.querySelector('.reasoning')`), 'live disclosure');
