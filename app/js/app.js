@@ -11,6 +11,7 @@ import { applyFont } from './fonts.js';
 import { renderSkills } from './skills.js';
 import { renderMemory } from './memory.js';
 import { renderWidgets } from './widgetgallery.js';
+import { groupSteps } from './steps.js';
 
 const $ = (id) => document.getElementById(id);
 const view = $('view');
@@ -254,7 +255,7 @@ function msgNode(m) {
       const text = m.content.find((p) => p.type === 'text')?.text;
       const shots = m.content.filter((p) => p.type === 'image_url');
       return h('div', { class: 'msg shots' },
-        text && h('div', { class: 'msg user', style: 'margin-bottom:6px' }, text),
+        text && !m._synthetic && h('div', { class: 'msg user', style: 'margin-bottom:6px' }, text),
         shots.map((p) => h('img', { src: p.image_url.url, alt: 'Attachment', onclick: (e) => e.target.classList.toggle('big') })));
     }
     return h('div', { class: 'msg user' }, m.content);
@@ -294,18 +295,99 @@ const nearBottom = () => view.scrollHeight - view.scrollTop - view.clientHeight 
 const toBottom = () => { view.scrollTop = view.scrollHeight; };
 const paintLatest = () => { $('latest').hidden = current !== 'chat' || nearBottom(); };
 
+// ---------- collapsed steps ----------
+// Past MAX_STEPS, a run of tool calls folds into one line with a live count and the latest call.
+// Messages are hidden in place, never moved: moving a widget's iframe would reload it.
+const MAX_STEPS = 4;
+const stepBars = new WeakMap(); // first message of a group → { el, open }
+
+function stepBar(group) {
+  let bar = stepBars.get(group.items[0]);
+  if (bar) return bar;
+  // Someone reading a call's details when the list grows past the limit keeps the list open.
+  bar = { open: group.calls.some(({ call }) => openCards.has(call.id)) };
+  bar.el = h('button', { class: 'steps', onclick: () => {
+    bar.open = !bar.open;
+    syncSteps();
+    bar.el.scrollIntoView({ block: 'nearest' });
+    paintLatest();
+  } },
+  h('span', { class: 'dot' }),
+  h('span', { class: 'st-main' },
+    h('span', { class: 'st-top' }, h('b'), h('span', { class: 'tag' }), h('span', { class: 'tms' })),
+    h('span', { class: 'st-now' }, h('span', { class: 'st-title' }), h('span', { class: 'targs' }))),
+  icon('chevron', 'chev'));
+  stepBars.set(group.items[0], bar);
+  return bar;
+}
+
+function paintStepBar({ el, open }, group, running) {
+  const { calls, items, total } = group;
+  const pending = running && calls.find((c) => !c.result);
+  const { call, result } = pending || calls.at(-1);
+  const { icon: name, doing, title } = describe(call.function.name);
+  const failed = calls.filter((c) => outcome(c.result) === 'Failed').length;
+  const ms = calls.reduce((n, c) => n + (c.result?._ms || 0), 0) + items.reduce((n, m) => n + (m._ms || 0), 0);
+  el.classList.toggle('run', running);
+  el.setAttribute('aria-expanded', String(open));
+  el.title = open ? 'Hide the steps' : 'Show every step';
+  const dot = el.querySelector('.dot');
+  if (dot.dataset.icon !== name) { dot.dataset.icon = name; dot.replaceChildren(icon(name)); }
+  const put = (q, text) => { const n = el.querySelector(q); if (n.textContent !== text) n.textContent = text; n.hidden = !text; };
+  put('b', `${total} tool calls`);
+  put('.tag', failed ? `${failed} failed` : '');
+  put('.tms', running || !ms ? '' : fmtMs(ms));
+  put('.st-title', result ? title : doing);
+  put('.targs', argPreview(call.function.arguments));
+}
+
+/** Fold or unfold every group on screen to match its size and what the user chose. */
+function syncSteps() {
+  const run = S.run;
+  const messages = run?.live ? [...S.conv.messages, run.live] : S.conv.messages;
+  const groups = groupSteps(messages);
+  const focused = document.activeElement;
+  const used = new Set();
+  for (const g of groups) {
+    const nodes = g.items.map((m) => nodeOf.get(m)).filter((n) => n?.isConnected);
+    const first = nodes[0]?.querySelector(':scope > .tool');
+    const big = g.calls.length > MAX_STEPS && nodes.length > 0;
+    const bar = big && stepBar(g);
+    const fold = big && !bar.open;
+    if (big) {
+      used.add(bar.el);
+      // Still going: no call after this group has been answered with text yet.
+      paintStepBar(bar, g, !!run && g === groups.at(-1) && !(messages.at(-1).role === 'assistant' && !messages.at(-1).tool_calls && messages.at(-1).content));
+      if (first) { if (bar.el.nextSibling !== first) first.before(bar.el); }
+      else if (bar.el.parentNode !== nodes[0]) nodes[0].append(bar.el);
+    }
+    nodes.forEach((node, i) => {
+      // The opening remark says what the steps are for, so it stays.
+      for (const el of node.children) if (el.matches('.tool') || (i && el.matches('.md, .reasoning'))) el.classList.toggle('folded', fold);
+      node.classList.toggle('folded', fold && i > 0 && !node.querySelector(':scope > :is(.widget, .error)'));
+    });
+  }
+  for (const el of msgsEl.querySelectorAll('.steps')) if (!used.has(el)) el.remove();
+  if (focused?.matches?.('.steps') && focused.isConnected) focused.focus({ preventScroll: true }); // re-inserting it drops focus
+}
+
 function putMsg(m) {
   if (current !== 'chat' || !msgsEl) return;
+  const stick = nearBottom() && !playingWidget(); // never scroll a game the user is playing off screen
+  drawMsg(m);
+  syncSteps();
+  if (stick) toBottom();
+}
+
+function drawMsg(m) {
   if (m.role === 'tool') {
     m = S.conv.messages.find((x) => x.tool_calls?.some((c) => c.id === m.tool_call_id));
     if (!m) return;
   }
-  const stick = nearBottom() && !playingWidget(); // never scroll a game the user is playing off screen
   msgsEl.querySelector('.welcome')?.remove();
   const old = nodeOf.get(m);
   if (old?.isConnected && old.querySelector('.widget')) { // keep the node, and the live frames inside it, in place
     refreshMessage(old, m);
-    if (stick) toBottom();
     return;
   }
   // Keep the actual disclosure and dot animation alive across streamed deltas.
@@ -330,7 +412,6 @@ function putMsg(m) {
         else old.append(toolCard(call));
       });
     }
-    if (stick) toBottom();
     return;
   }
   const node = msgNode(m);
@@ -344,7 +425,6 @@ function putMsg(m) {
     msgsEl.insertBefore(node, msgsEl.querySelector('.approval'));
   }
   nodeOf.set(m, node);
-  if (stick) toBottom();
 }
 
 function putLive(run) {
@@ -376,7 +456,8 @@ function renderChat() {
     else msgsEl.insertBefore(node, msgsEl.querySelector('.approval'));
     nodeOf.set(m, node);
   }
-  if (S.run?.live) putMsg(S.run.live);
+  if (S.run?.live) drawMsg(S.run.live);
+  syncSteps();
   if (S.run?.approval) msgsEl.append(S.run.approval.el);
   if (!playingWidget()) toBottom();
   paintLatest();
@@ -408,7 +489,7 @@ function paintStatus() {
   const label = el.querySelector('.s-text');
   if (label.textContent !== text) label.textContent = label.title = text; // announced once per change
   const actions = run.conv.messages.slice(run.from).filter((m) => m.role === 'tool').length;
-  el.querySelector('.s-meta').textContent = `${actions ? `${actions} action${actions === 1 ? '' : 's'} · ` : ''}${fmtClock(Date.now() - run.startedAt)}`;
+  el.querySelector('.s-meta').textContent = `${actions ? `${actions} tool call${actions === 1 ? '' : 's'} · ` : ''}${fmtClock(Date.now() - run.startedAt)}`;
 }
 setInterval(() => { if (S.run) paintStatus(); }, 1000);
 

@@ -5,6 +5,7 @@ import { createZip, readZip } from '../host/zip.js';
 import { indexModels, searchModels } from '../app/js/search.js';
 import { lineDiff } from '../host/vcs.js';
 import { describe, outcome, argPreview } from '../app/js/activity.js';
+import { groupSteps } from '../app/js/steps.js';
 
 const enc = new TextEncoder(), dec = new TextDecoder();
 
@@ -61,6 +62,22 @@ const enc = new TextEncoder(), dec = new TextDecoder();
   assert.equal(outcome({ _error: true, content: 'Error: Unknown or stale ref 4.' }), 'Failed');
   assert.equal(argPreview('{"tabId":4,"url":"https://www.example.com/a"}'), 'example.com/a');
   assert.equal(argPreview('{"url":"https://exa'), '', 'arguments still streaming');
+}
+
+// runs of tool calls that can fold into one line
+{
+  const call = (id) => ({ id, function: { name: 'read_page', arguments: '{}' } });
+  const step = (id, content = '') => ({ role: 'assistant', content, tool_calls: [call(id)] });
+  const done = (id, extra) => ({ role: 'tool', tool_call_id: id, content: 'ok', ...extra });
+  const ids = (messages) => groupSteps(messages).map((g) => g.calls.map((c) => c.call.id).join(''));
+  const user = { role: 'user', content: 'hi' };
+  assert.deepEqual(ids([user, step('a'), done('a'), step('b', 'Next page.'), done('b'), { role: 'assistant', content: 'Done' }]), ['ab'], 'short remarks do not split a run');
+  assert.deepEqual(ids([user, step('a'), done('a'), step('b', 'x'.repeat(400)), done('b')]), ['a', 'b'], 'a long answer starts a new run, so it is never folded away');
+  assert.deepEqual(ids([user, step('a'), done('a'), user, step('b'), done('b')]), ['a', 'b'], 'each user message starts afresh');
+  assert.deepEqual(ids([user, step('a'), done('a'), { role: 'user', _synthetic: true, content: [] }, step('b')]), ['ab'], 'screenshots belong to the run');
+  const reused = groupSteps([user, step('a'), done('a'), step('a')])[0].calls;
+  assert.deepEqual(reused.map((c) => !!c.result), [true, false], 'a reused call id is still running');
+  assert.deepEqual(ids([user, step('a'), done('a', { _widget: true }), step('b'), done('b')]), ['b'], 'widgets are not counted');
 }
 
 // line diff

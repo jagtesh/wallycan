@@ -93,6 +93,14 @@ const server = http.createServer(async (req, res) => {
       say('2,1,4,3,5');
     } else if (ask === 'Show Markdown') {
       say('Item | Count\n--- | ---:\nApples | 2\n> Note | **important**\ncontinued');
+    } else if (ask === 'Many steps') {
+      const n = toolMsgs.length;
+      if (n < 7) {
+        if (n) await sleep(350);
+        send({ content: n ? 'Next.' : 'I will check a few things.' });
+        call(0, 'm' + n, n === 5 ? 'skill_read' : 'conversations_search', n === 5 ? { name: 'no-such-skill' } : { query: 'topic ' + n });
+        send({}, { finish_reason: 'tool_calls' });
+      } else say('All checked.');
     } else if (ask === 'Stream tool' && !toolMsgs.length) {
       send({ reasoning: 'Checking tabs' });
       await sleep(600);
@@ -876,6 +884,33 @@ try {
   await panel.evaluate(`[...document.querySelectorAll('.conv')].find(c=>c.textContent.includes('unfinished new chat')).click()`);
   assert.equal(await panel.evaluate(`document.querySelector('#input').value`),'unfinished new chat');
   console.log('✓ unsent chats reopen from the drawer');
+
+  // --- a long run of tool calls folds into one line that keeps counting ---
+  await click('btn-new');
+  await sendText('Many steps');
+  const steps = () => panel.evaluate(`(() => {
+    const seen = (q) => [...document.querySelectorAll(q)].filter((e) => e.getClientRects().length);
+    const bar = document.querySelector('.steps');
+    return { bar: bar && bar.querySelector('b').textContent, now: bar?.querySelector('.st-now').innerText.replace(/\\s+/g, ' '), failed: bar?.querySelector('.tag').textContent,
+      live: !!bar?.classList.contains('run'), open: bar?.getAttribute('aria-expanded'), cards: seen('.tool').length, texts: seen('.msg.assistant .md').map((e) => e.textContent) };
+  })()`);
+  await until(async () => (await steps()).cards === 4, 'four steps shown in full');
+  assert.equal((await steps()).bar, null, 'short runs are not folded');
+  const five = await until(async () => { const s = await steps(); return s.bar === '5 tool calls' && s; }, 'steps to fold');
+  assert.ok(five.live && five.open === 'false' && five.cards === 0 && /Search(ing)? past chats topic 4/.test(five.now), JSON.stringify(five));
+  await until(async () => (await steps()).bar === '7 tool calls', 'the count to go up');
+  await idle();
+  assert.deepEqual(await steps(), { bar: '7 tool calls', now: 'Search past chats topic 6', failed: '1 failed', live: false, open: 'false', cards: 0, texts: ['I will check a few things.', 'All checked.'] });
+  await panel.evaluate(`document.querySelector('.steps').click()`);
+  const opened = await steps();
+  assert.deepEqual([opened.open, opened.cards, opened.texts.length], ['true', 7, 8], 'opening shows every step and remark');
+  await panel.evaluate(`document.querySelectorAll('.tool summary')[5].click()`);
+  assert.match(await panel.evaluate(`document.querySelectorAll('.tool')[5].innerText`), /skill_read[\s\S]*no-such-skill/);
+  await panel.evaluate(`document.querySelector('#tabs [data-view=trajectory]').click(); document.querySelector('#tabs [data-view=chat]').click()`);
+  assert.equal((await steps()).cards, 7, 'stays open when the view is redrawn');
+  await panel.evaluate(`document.querySelector('.steps').click()`);
+  assert.equal((await steps()).cards, 0);
+  console.log('✓ long runs of tool calls fold into a live summary and open on demand');
 
   await click('btn-new');
   await sendText('Show Markdown');

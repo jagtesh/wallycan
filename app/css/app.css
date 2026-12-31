@@ -137,6 +137,18 @@ summary::-webkit-details-marker { display: none; }
 .msg:has(> .tool:last-child) + .msg:has(> .tool:first-child) { margin-top: -12px; }
 .tool:has(+ .tool)::before, .msg:has(+ .msg > .tool:first-child) > .tool:last-child::before { content: ""; position: absolute; left: 12.5px; top: 28px; bottom: -4px; width: 1px; background: var(--line); }
 .md + .tool { margin-top: 8px; }
+/* A long run of steps folded into one line; .folded hides what it stands for. */
+.folded { display: none !important; }
+.steps { display: flex; width: 100%; justify-content: flex-start; gap: 11px; padding: 8px 11px 8px 8px; border-radius: var(--radius); text-align: left; white-space: normal; }
+.md + .steps { margin-top: 8px; }
+.steps[aria-expanded=true] { margin-bottom: 6px; }
+.steps[aria-expanded=true] .chev { transform: rotate(90deg); }
+.steps .dot { width: 32px; height: 32px; } .steps .dot .i { width: 16px; height: 16px; }
+.steps.run .dot { background: var(--soft); color: var(--accent); animation: pulse 1.4s ease-in-out infinite; }
+.st-main { flex: 1; min-width: 0; display: grid; } .st-main > span { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.st-top b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.st-now { font-size: 12px; color: var(--muted); } .st-title { flex: none; max-width: 75%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.steps.run .st-title { color: var(--text); }
 .tname { font-weight: 500; flex: none; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .targs { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
 .tms { color: var(--muted); font-size: 11px; flex: none; margin-left: auto; font-variant-numeric: tabular-nums; }
@@ -197,7 +209,7 @@ button.round { width: 34px; height: 34px; padding: 0; border-radius: 50%; }
 button.round .i { width: 17px; height: 17px; stroke-width: 2.1; }
 #btn-send.idle { background: var(--sunk); color: var(--muted); }
 #btn-send.stop { background: var(--text); color: var(--bg); } #btn-send.stop .i { fill: currentColor; }
-.paused .typing i, .paused .tool.run .dot, .paused .s-mark { animation-play-state: paused; }
+.paused .typing i, .paused .tool.run .dot, .paused .steps .dot, .paused .s-mark { animation-play-state: paused; }
 #pending { color: var(--muted); font-size: 12px; max-height: 84px; overflow: auto; }
 #pending > div { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 2px 6px 2px 10px; }
 #pending button { background: none; border: 0; color: var(--accent); padding: 2px 5px; min-height: 24px; }
