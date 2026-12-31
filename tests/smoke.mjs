@@ -899,6 +899,8 @@ try {
   assert.ok(await panel.evaluate(`document.querySelector('.reasoning').open`));
   console.log('✓ thinking stays open as tool arguments stream in');
 
+  // The machine may ask for reduced motion (CI does), which rightly stops the animation checked here.
+  await panel.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
   await click('btn-new');
   await sendText('Stream slowly');
   await until(() => panel.evaluate(`!!document.querySelector('.reasoning')`), 'live disclosure');
